@@ -1,4 +1,4 @@
-import type { DeepSeekCall, ImageAsset, SceneDesignShot, TaskDetail, Trace } from '../types'
+import type { DeepSeekCall, SceneDesignShot, Shot, StoryEvent, TaskDetail } from '../types'
 
 export const stages = {
   reading: '原著阅读',
@@ -10,7 +10,7 @@ export const stages = {
   exported: '制作包导出',
 } as const
 export const kinds = { deepseek_llm: 'DS v4.1', codex_cli: 'Codex CLI', gpt_image: 'GPT Image', local: '本地产物' }
-export const statuses = { success: '成功', retry: '重试通过', failed: '失败' }
+export const statuses = { success: '成功', retry: '重试通过', failed: '失败', running: '执行中', pending: '待生成' }
 export const purposes: Record<string, string> = {
   character_identity: '身份图',
   character_identity_and_wardrobe: '服装图',
@@ -18,19 +18,20 @@ export const purposes: Record<string, string> = {
   prop_continuity_reference: '道具图',
   first_frame: '首帧',
 }
-export function currentRecord(detail: TaskDetail, nodeId: string): Trace {
-  return detail.records.find((record) => record.id === detail.activeVersions[nodeId])!
-}
-export function currentImage(detail: TaskDetail, asset: ImageAsset) {
-  const record = currentRecord(detail, asset.asset_id)
-  return 'outputImage' in record && record.outputImage ? record.outputImage : asset.media
+export function currentRecord(detail: TaskDetail, nodeId: string) {
+  return detail.records.find((record) => record.id === detail.activeVersions[nodeId])
 }
 export function sceneShots(detail: TaskDetail, record: DeepSeekCall) {
-  const episode = detail.episodes.find((ep) => ep.id === record.episodeId)!
-  const shots = episode.shots.filter((shot) => shot.scene_id === record.nodeId)
+  const episode = detail.episodes.find((ep) => ep.id === record.episodeId)
+  const shots = episode?.shots.filter((shot) => shot.scene_id === record.nodeId) ?? []
+  const input = record.userPayload as { scene?: { events?: StoryEvent[] } }
   // Scene calls number their shots locally. The assembled episode gives them their final IDs.
-  return (record.responseJson.shots as SceneDesignShot[]).map((design, i) => ({
+  return (record.responseJson.shots as (SceneDesignShot & Partial<Shot>)[]).map((design, i) => ({
     ...shots[i],
+    ...design,
+    id: shots[i]?.id ?? design.id,
+    story_events: design.story_events ?? design.event_refs?.flatMap(ref =>
+      input.scene?.events?.filter(e => e.id === ref.event_id) ?? []) ?? shots[i]?.story_events ?? [],
     duration: design.duration,
     visual_en: design.visual_en,
     camera_en: design.camera_en,
@@ -47,7 +48,7 @@ export function relatedNodes(detail: TaskDetail, nodeId: string, direction: 'up'
       direction === 'up'
         ? detail.dependencies[id]
         : Object.keys(detail.dependencies).filter((key) => detail.dependencies[key].includes(id))
-    for (const next of neighbors) {
+    for (const next of neighbors ?? []) {
       if (!found.has(next)) {
         found.add(next)
         stack.push(next)

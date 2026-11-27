@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { GitBranch, Images } from 'lucide-react'
-import { currentImage, currentRecord, purposes, relatedNodes } from '../../data/selectors'
+import { purposes, relatedNodes } from '../../data/selectors'
 import type { ImageAsset, OpenRecord, TaskDetail } from '../../types'
 
 export default function ImageAssets({
@@ -88,18 +88,18 @@ export default function ImageAssets({
                     onBlur={() => setHover('')}
                     onClick={() => {
                       setSelected(id)
-                      open(currentRecord(detail, id).id, 'result')
+                      open(detail.activeVersions[id], 'result')
                     }}
                   >
                     <div className="asset-picture">
-                      <img loading="lazy" src={currentImage(detail, a).url} alt={a.title} />
+                      {a.media.url ? <img loading="lazy" src={a.media.url} alt={a.title} /> : <Images size={24} aria-label="待生成" />}
                       <span>{a.shot_id || purposes[a.purpose]}</span>
                     </div>
                     <strong>{a.title}</strong>
                     <small title={parents.join('、')}>
                       <GitBranch size={12} />
                       {a.purpose === 'character_identity_and_wardrobe'
-                        ? parents[0] + ' → 服装'
+                        ? (parents[0] ?? '人物') + ' → 服装'
                         : a.scene_id || (parents.length ? parents.length + ' 张参考图' : '基础素材')}
                     </small>
                   </button>
@@ -108,7 +108,7 @@ export default function ImageAssets({
             </div>
           </section>
         ))}
-      {!shared.length && !frames.length && <div className="panel empty">本剧尚未收录图像样本。</div>}
+      {!shared.length && !frames.length && <div className="panel empty">本集范围内暂无图像槽位。</div>}
     </section>
   )
 }

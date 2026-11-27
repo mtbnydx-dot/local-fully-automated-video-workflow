@@ -92,7 +92,7 @@ export default function PromptWorkshop({
       <header className="page-heading">
         <div>
           <h1>Prompt 工坊</h1>
-          <p>{files.length} 份默认模板 · 当前会话可编辑</p>
+          <p>{files.length} 份默认模板 · 保存时备份旧版</p>
         </div>
       </header>
       <div className="workshop-grid">

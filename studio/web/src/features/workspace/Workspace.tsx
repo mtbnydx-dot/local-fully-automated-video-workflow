@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BookOpen, Columns3, Film, FolderOpen, Images, Layers3, ListTree, ScrollText } from 'lucide-react'
+import { BookOpen, Columns3, Film, Images, Layers3, ListTree, ScrollText } from 'lucide-react'
 import type { OpenRecord, TaskDetail } from '../../types'
 import { stages } from '../../data/selectors'
 import { BatchSummary, TaskStatus } from '../tasks/TaskLobby'
@@ -25,12 +25,14 @@ export default function Workspace({
   detail,
   open,
   closeInspector,
+  selected, setSelected,
 }: {
+  selected: string
+  setSelected: (id: string) => void
   detail: TaskDetail
   open: OpenRecord
   closeInspector: () => void
 }) {
-  const [selected, setSelected] = useState('season')
   const [tab, setTab] = useState('overview')
   const { task } = detail
   const episode = detail.episodes.find((e) => e.id === selected)
@@ -90,22 +92,12 @@ export default function Workspace({
           </button>
         ))}
       </div>
+      {task.error && <p className="error">{task.error}</p>}
       {tab === 'calls' ? (
         <Timeline key={selected} detail={detail} episode={episode?.id} open={open} />
-      ) : task.batch ? (
-        <>
-          <BatchSummary task={task} />
-          <p className="empty">当前阶段 · {stages[task.scriptStage]}。可在季级调用时间线查看本次模拟请求。</p>
-        </>
-      ) : episode && !episode.hasSample ? (
-        <section className="panel section-pad">
-          <header className="section-title">
-            <FolderOpen />
-            <h2>{episode.title}</h2>
-          </header>
-          <p>{episode.synopsis}</p>
-          <p className="muted">本集收录大纲。完整的制作样本见 ep01、ep02。</p>
-        </section>
+      ) : !detail.season ? (
+        <>{task.batch && <BatchSummary task={task} />}
+        <p className="empty">当前阶段 · {stages[task.scriptStage]}。实际请求可在调用时间线查看。</p></>
       ) : tab === 'images' ? (
         <ImageAssets key={selected} detail={detail} episode={episode?.id} open={open} />
       ) : episode && tab === 'script' ? (

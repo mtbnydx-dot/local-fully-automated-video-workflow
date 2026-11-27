@@ -11,7 +11,7 @@ import {
   SquarePen,
   Terminal,
 } from 'lucide-react'
-import type { DramaTask, TaskDetail } from '../../types'
+import type { DramaTask } from '../../types'
 import { formattedDate, stages } from '../../data/selectors'
 
 export function TaskStatus({ status }: { status: DramaTask['status'] }) {
@@ -19,7 +19,7 @@ export function TaskStatus({ status }: { status: DramaTask['status'] }) {
   return (
     <span className={'status ' + status}>
       <Icon size={12} />
-      {{ complete: '已完成', running: '进行中', pending: '待开始' }[status]}
+      {{ complete: '已完成', running: '进行中', pending: '待续作', failed: '失败' }[status]}
     </span>
   )
 }
@@ -65,7 +65,7 @@ function ProductionProgress({ task }: { task: DramaTask }) {
   )
 }
 
-export default function TaskLobby({ tasks, open }: { tasks: TaskDetail[]; open: (id: string) => void }) {
+export default function TaskLobby({ tasks, open }: { tasks: DramaTask[]; open: (id: string) => void }) {
   return (
     <section className="page lobby">
       <header className="page-heading">
@@ -73,12 +73,12 @@ export default function TaskLobby({ tasks, open }: { tasks: TaskDetail[]; open: 
           <h1>任务大厅</h1>
           <p>
             {tasks.length} 部剧集<span className="separator">/</span>
-            {tasks.filter((d) => d.task.status === 'running').length} 部制作中
+            {tasks.filter((d) => d.status === 'running').length} 部制作中
           </p>
         </div>
       </header>
       <div className="task-grid">
-        {tasks.map(({ task }, index) => (
+        {tasks.map((task, index) => (
           <article className={'task-card ' + (index === 0 ? 'featured' : 'compact')} key={task.id}>
             <button
               className={'task-cover ' + (task.covers.length > 1 ? 'filmstrip' : '')}
@@ -102,13 +102,14 @@ export default function TaskLobby({ tasks, open }: { tasks: TaskDetail[]; open: 
                 <TaskStatus status={task.status} />
               </div>
               <h2>
-                <button onClick={() => open(task.id)}>{task.title}</button>
+                <button onClick={() => open(task.id)} title={task.id}>{task.title}</button>
               </h2>
+              {tasks.filter(other => other.title === task.title).length > 1 && <small className="mono">{task.id}</small>}
               <p className="logline">{task.logline}</p>
               <div className="engine-line">
                 <span>
                   <Layers3 />
-                  {task.batch?.settings.script.model || 'DS v4.1'}
+                  {task.scriptModel || '本地剧本'}
                 </span>
                 <span>
                   <Terminal />
@@ -139,7 +140,7 @@ export function BatchSummary({ task }: { task: DramaTask }) {
   return (
     <section className="panel batch-summary">
       <h2>
-        <ListChecks /> 模拟批量任务
+        <ListChecks /> 批量任务
       </h2>
       <div className="batch-steps">
         {Object.entries(stages).map(([key, stage], i) => (
@@ -174,7 +175,7 @@ export function BatchSummary({ task }: { task: DramaTask }) {
         <dd>
           {batch.settings.script.stop_after
             ? '在指定剧本阶段停止'
-            : `共享素材 ${task.sharedAssetProgress.done}/1 · 示例首帧 ${task.firstFrameProgress.done}/${task.firstFrameProgress.total}（每个选中集一张）`}
+            : `共享素材 ${task.sharedAssetProgress.done}/${task.sharedAssetProgress.total} · 首帧 ${task.firstFrameProgress.done}/${task.firstFrameProgress.total}`}
         </dd>
       </dl>
     </section>

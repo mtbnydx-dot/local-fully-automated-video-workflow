@@ -46,14 +46,14 @@ const defaults: Settings = {
     max_reference_images: 16,
   },
 }
-let data: StudioData
+let data: Omit<StudioData, 'tasks'> & { tasks: TaskDetail<Trace>[] }
 const starts = new Map<string, number>()
 const stageOrder = Object.keys(stages) as ScriptStage[]
 
 async function load() {
   if (!data) {
     const response = await fetch(taskUrl)
-    const tasks: TaskDetail[] = await response.json()
+    const tasks: TaskDetail<Trace>[] = await response.json()
     if (!Array.isArray(tasks) || !tasks.every((item) => item.task && Array.isArray(item.records))) {
       throw new Error('演示数据缺少任务或调用列表')
     }
@@ -64,7 +64,7 @@ async function load() {
     }
   }
   for (const [id, time] of starts) advanceBatch(data.tasks.find((row) => row.task.id === id)!, time)
-  return { ...data }
+  return { ...data, tasks: data.tasks.map(d => d.task) }
 }
 
 function advanceBatch(detail: TaskDetail, started: number) {
@@ -262,7 +262,7 @@ async function rerun(taskId: string, recordId: string, input: RerunInput) {
     const outputImage = await proofImage(asset.media, version)
     const inputs = input.attachments
     const refIds = [...new Set(inputs.flatMap((ref) => ref.assetIds))]
-    const previousRefs = 'referencedImages' in source ? source.referencedImages : []
+    const previousRefs = 'referencedImages' in source ? source.referencedImages ?? [] : []
     const referencedImages = refIds.map(
       (id) =>
         inputs.find(
@@ -335,7 +335,7 @@ async function adoptVersion(taskId: string, recordId: string) {
   ) {
     const asset = detail.assets.find((item) => item.asset_id === record.nodeId)!
     asset.reference_asset_ids =
-      'referencedImages' in record ? [...new Set(record.referencedImages.flatMap((ref) => ref.assetIds))] : []
+      'referencedImages' in record ? [...new Set((record.referencedImages ?? []).flatMap(ref => ref.assetIds))] : []
     detail.dependencies[asset.asset_id] = [
       ...asset.reference_asset_ids,
       ...(asset.scene_id ? [asset.scene_id] : []),
@@ -352,9 +352,24 @@ async function adoptVersion(taskId: string, recordId: string) {
 
 export const mockProvider: DataProvider = {
   load,
+  subscribe(id, ready, changed) {
+    ready()
+    const timer = window.setInterval(() => { if (starts.has(id)) changed() }, 1000)
+    return () => clearInterval(timer)
+  },
+  async listTasks() { return (await load()).tasks },
   startTask,
   rerun,
-  adoptVersion,
+  async adoptVersion(task, record) { await adoptVersion(task, record); return {} },
+  async detail(task) {
+    await load()
+    return data.tasks.find(d => d.task.id === task)!
+  },
+  async call(task, id) {
+    const records = data.tasks.find(d => d.task.id === task)!.records
+    const node = records.find(r => r.id === id)!.nodeId
+    return records.filter(r => r.nodeId === node)
+  },
   async saveTemplate(path, content) {
     data.templates.find((file) => file.path === path)!.content = content
   },

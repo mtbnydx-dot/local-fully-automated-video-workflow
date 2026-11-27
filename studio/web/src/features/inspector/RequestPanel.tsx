@@ -12,7 +12,7 @@ export default function RequestPanel({
   open: OpenRecord
 }) {
   if (r.kind === 'deepseek_llm') {
-    const request = {
+    const request = r.rawRequest ?? {
       model: r.model,
       messages: [
         { role: 'system', content: r.systemSkill + '\n\n# 当前阶段任务\n\n' + r.systemTemplate },
@@ -37,6 +37,9 @@ export default function RequestPanel({
           <summary>User · Payload JSON</summary>
           <CodeBlock title="messages[1].content" value={r.userPayload} />
         </details>
+        {r.earlierAttempts?.map((attempt, i) => <details key={i} className="request-fold"><summary>此前的调用尝试 {i + 1}</summary>
+          <CodeBlock title="请求" value={attempt.rawRequest} /><CodeBlock title="响应" value={attempt.rawResponse} />
+        </details>)}
         <details className="request-fold">
           <summary>完整请求</summary>
           <CodeBlock title="chat/completions" value={request} />
@@ -49,11 +52,11 @@ export default function RequestPanel({
       <>
         <p className="notice">
           {r.outputImage
-            ? '本次复用了已存在的参考图。以下为素材路径和原计划提示词。'
+            ? '这是制作包的图像槽位。下方展示素材路径和编译后的提示词。'
             : '该步骤由本地程序生成。相关模型请求可从下列上游节点打开。'}
         </p>
         {r.compiledPrompt && <CodeBlock title="tasks.json · prompt" value={r.compiledPrompt} />}
-        {r.upstream.map((id) => (
+        {r.upstream.filter(id => detail.activeVersions[id]).map((id) => (
           <button className="path-link" key={id} onClick={() => open(detail.activeVersions[id])}>
             {id} ↗
           </button>
@@ -80,10 +83,11 @@ export default function RequestPanel({
         </>
       ) : (
         <>
+          {!r.rawRequest && <small>按该次归档参数还原的请求</small>}
           <CodeBlock title="compiled prompt" value={r.compiledPrompt} />
           <CodeBlock
             title={r.referencedImages.length ? '/v1/images/edits' : '/v1/images/generations'}
-            value={{
+            value={r.rawRequest ?? {
               model: r.model,
               prompt: r.compiledPrompt,
               ...r.params,

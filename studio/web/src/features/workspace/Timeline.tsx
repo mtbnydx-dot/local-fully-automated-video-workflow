@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowUpRight, Search, Terminal } from 'lucide-react'
 import { formattedDate, kinds, statuses } from '../../data/selectors'
-import type { CallRecord, OpenRecord, TaskDetail } from '../../types'
+import type { OpenRecord, TaskDetail } from '../../types'
 
 export default function Timeline({
   detail,
@@ -16,7 +16,7 @@ export default function Timeline({
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
   const calls = detail.records.filter(
-    (r): r is CallRecord => r.kind !== 'local' && (!episode || r.episodeId === episode),
+    (r) => r.kind !== 'local' && (!episode || r.episodeId === episode),
   )
   const visible = calls
     .filter(
@@ -92,7 +92,7 @@ export default function Timeline({
                   </small>
                 </td>
                 <td>
-                  <span className="tag">{kinds[r.kind]}</span>
+                  <span className="tag">{r.kind === 'deepseek_llm' && r.model && !r.model.startsWith('deepseek') ? r.model : kinds[r.kind]}</span>
                 </td>
                 <td>
                   <span className={'state-text ' + r.status}>{statuses[r.status]}</span>

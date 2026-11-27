@@ -32,6 +32,7 @@ export interface Settings {
 export interface BatchInput {
   title: string
   sourceFile: string
+  sourceText?: string
   scope: 'window' | 'chapters' | 'book'
   chapterFirst: number
   chapterLast: number
@@ -51,8 +52,11 @@ export interface DramaTask {
   imageProvider: ImageEngine
   sharedAssetProgress: Progress
   firstFrameProgress: Progress
-  status: 'running' | 'complete' | 'pending'
+  status: 'running' | 'complete' | 'pending' | 'failed'
+  phase?: string
+  error?: string
   updatedAt: string
+  scriptModel?: string
   scriptRunDir: string | null
   deliveryDir: string | null
   imageRunDir: string | null
@@ -149,6 +153,8 @@ export interface EpisodeArtifact {
   shotCount: number
   frameProgress: Progress
   duration: number
+  opening?: { events?: StoryEvent[] }
+  plan?: { scenes?: { id: string; location_id: string; events?: StoryEvent[]; beats?: unknown[] }[] }
   hasSample: boolean
 }
 export interface MediaRef {
@@ -180,17 +186,21 @@ interface RecordBase {
   label: string
   attempt: number
   version: number
-  status: 'success' | 'retry' | 'failed'
+  status: 'success' | 'retry' | 'failed' | 'running' | 'pending'
   model: string
   params: Params
   startedAt: string
   elapsedSeconds: number
   error?: string
-  origin: 'archive' | 'sample' | 'simulation'
+  origin: 'archive' | 'revision' | 'sample' | 'simulation'
   files: string[]
 }
 export interface DeepSeekCall extends RecordBase {
   kind: 'deepseek_llm'
+  rawRequest?: unknown
+  rawResponse?: unknown
+  rerunPayload?: unknown
+  earlierAttempts?: DeepSeekCall[]
   systemSkill: string
   systemTemplate: string
   templatePath: string
@@ -210,12 +220,15 @@ export interface CodexCall extends RecordBase {
   referenceSheets: MediaRef[]
   outputImage: MediaRef
   toolArgs: Record<string, unknown>
+  workerResult?: string
   workerJob: unknown
   workerStatusJson: unknown
   receipt: unknown
 }
 export interface GptCall extends RecordBase {
   kind: 'gpt_image'
+  rawRequest?: unknown
+  rawResponse?: unknown
   compiledPrompt: string
   referencedImages: MediaRef[]
   outputImage: MediaRef
@@ -228,18 +241,20 @@ export interface GptCall extends RecordBase {
 export type CallRecord = DeepSeekCall | CodexCall | GptCall
 export interface LocalArtifact extends RecordBase {
   kind: 'local'
+  referencedImages?: MediaRef[]
   contents: Record<string, unknown>
   upstream: string[]
   compiledPrompt?: string
   outputImage?: MediaRef
 }
 export type Trace = CallRecord | LocalArtifact
-export interface TaskDetail {
+export type TraceHeader = RecordBase & { kind: Trace['kind']; workerId?: string }
+export interface TaskDetail<R extends TraceHeader = TraceHeader> {
   task: DramaTask
   season: SeasonArtifact | null
   episodes: EpisodeArtifact[]
   assets: ImageAsset[]
-  records: Trace[]
+  records: R[]
   activeVersions: Record<string, string>
   dependencies: Record<string, string[]>
 }
@@ -249,7 +264,7 @@ export interface PromptTemplateFile {
   original: string
 }
 export interface StudioData {
-  tasks: TaskDetail[]
+  tasks: DramaTask[]
   templates: PromptTemplateFile[]
   settings: Settings
 }

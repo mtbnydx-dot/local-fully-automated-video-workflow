@@ -1,11 +1,9 @@
 import { useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, FileJson2, RotateCw } from 'lucide-react'
 import { CodeBlock } from '../../components/CodeBlock'
-import { currentRecord, sceneShots, statuses } from '../../data/selectors'
+import { currentRecord, statuses } from '../../data/selectors'
 import type {
-  DeepSeekCall,
   EpisodeArtifact,
-  LocalArtifact,
   OpenRecord,
   Shot,
   StoryEvent,
@@ -19,7 +17,7 @@ export function StoryText({ events, detail }: { events: StoryEvent[]; detail: Ta
         <p key={e.id}>
           {e.action_zh || (
             <>
-              <b>{detail.season!.characters.find((c) => c.id === e.speaker_id)?.name ?? e.speaker_id}</b>　
+              <b>{detail.season?.characters.find((c) => c.id === e.speaker_id)?.name ?? e.speaker_id}</b>　
               {e.text_zh}
             </>
           )}
@@ -52,7 +50,7 @@ export function ShotFields({ shot, detail }: { shot: Shot; detail: TaskDetail })
 
 function Actions({
   id,
-  editId = id,
+  editId,
   open,
   local = false,
 }: {
@@ -67,10 +65,10 @@ function Actions({
         <FileJson2 />
         {local ? '查看本地产物' : '查看完整调用'}
       </button>
-      <button onClick={() => open(editId, 'edit')}>
+      {(!local || editId) && <button onClick={() => open(editId || id, 'edit')}>
         <RotateCw />
         {local ? '改上游 Prompt' : '改 Prompt 重跑'}
-      </button>
+      </button>}
     </div>
   )
 }
@@ -91,26 +89,23 @@ export default function ScriptPipeline({
     { node: id + '_plan', code: 'P2b', title: '分场规划', file: 'plans/' + id + '.json' },
     { node: episode.sceneIds[0], code: 'P3', title: '逐场分镜', file: 'scenes/' + id + '/' },
     { node: id + '_draft', code: '', title: '装配剧本', file: 'drafts/' + id + '.json' },
-    { node: id + '_review', code: '', title: '校验与审阅', file: 'reviews/' + id + '_0.json' },
+    { node: detail.activeVersions[id + '_review'] ? id + '_review' : id + '_quality', code: '', title: '校验与审阅', file: 'reviews/' + id + '_0.json' },
   ]
-  const opening = currentRecord(detail, id + '_opening') as DeepSeekCall
-  const plan = currentRecord(detail, id + '_plan') as DeepSeekCall
-  const checks = currentRecord(detail, id + '_quality') as LocalArtifact
-  const scenes = plan.responseJson.scenes as { id: string; location_id: string; events: StoryEvent[] }[]
+  const scenes = episode.plan?.scenes ?? []
   const failures = detail.records.filter((r) => r.episodeId === episode.id && r.status === 'failed')
   return (
     <div className="pipeline">
       {steps.map(({ node, code, title, file }, i) => {
         const record = currentRecord(detail, node)
         return (
-          <section className={'pipeline-step ' + (expanded === i ? 'expanded' : '')} key={node}>
+          <section className={'pipeline-step ' + (expanded === i ? 'expanded' : '')} key={title}>
             <button
               className="step-toggle"
               onClick={() => setExpanded(expanded === i ? -1 : i)}
               aria-expanded={expanded === i}
             >
               <span className="step-check">
-                <Check size={13} />
+                {record ? <Check size={13} /> : '·'}
               </span>
               <span className="step-title">
                 {code && <small>{code}</small>}
@@ -121,16 +116,17 @@ export default function ScriptPipeline({
             </button>
             {expanded === i && (
               <div className="step-body">
-                <Actions
+                {record && <Actions
                   id={record.id}
-                  editId={record.kind === 'local' ? detail.activeVersions[record.upstream[0]] : record.id}
+                  editId={record.kind === 'local' ? detail.activeVersions[(detail.dependencies[node] ?? []).find(n => currentRecord(detail, n)?.kind === 'deepseek_llm') ?? ''] : record.id}
                   local={record.kind === 'local'}
                   open={open}
-                />
+                />}
+                {!record && <p className="muted">本阶段暂无归档。</p>}
                 {i === 0 && (
                   <>
                     <h3>{episode.title} · 开场</h3>
-                    <StoryText events={opening.responseJson.events as StoryEvent[]} detail={detail} />
+                    <StoryText events={episode.opening?.events ?? []} detail={detail} />
                   </>
                 )}
                 {i === 1 &&
@@ -140,23 +136,24 @@ export default function ScriptPipeline({
                         {sc.id}
                         <span>{detail.season!.locations.find((l) => l.id === sc.location_id)?.name}</span>
                       </summary>
-                      <StoryText events={sc.events} detail={detail} />
+                      <StoryText events={sc.events ?? []} detail={detail} />
+                      {sc.beats && <CodeBlock title="beats" value={sc.beats} />}
                     </details>
                   ))}
                 {i === 2 &&
                   episode.sceneIds.map((sid, ix) => {
-                    const rec = currentRecord(detail, sid) as DeepSeekCall
-                    const shots = sceneShots(detail, rec)
+                    const rec = currentRecord(detail, sid)
+                    const shots = episode.shots.filter(s => s.scene_id === sid)
                     return (
                       <details key={sid} className="scene-fold" open={ix === 0}>
                         <summary>
                           {sid}
                           <span>
                             {shots.length} 镜 ·{' '}
-                            {detail.season!.locations.find((l) => l.id === shots[0].location_id)?.name}
+                            {detail.season!.locations.find((l) => l.id === shots[0]?.location_id)?.name}
                           </span>
                         </summary>
-                        <Actions id={rec.id} open={open} />
+                        {rec && <Actions id={rec.id} open={open} local={rec.kind === 'local'} />}
                         {shots.map((s) => (
                           <details className="shot-fold" key={s.id} open={shots.length === 1}>
                             <summary>
@@ -185,12 +182,7 @@ export default function ScriptPipeline({
                         <ArrowUpRight size={15} />
                       </button>
                     ))}
-                    {Object.entries(checks.contents).map(([file, value]) => (
-                      <details className="scene-fold" key={file}>
-                        <summary>{file}</summary>
-                        <CodeBlock title={file} value={value} />
-                      </details>
-                    ))}
+                    {detail.activeVersions[id + '_quality'] && <button className="text-button" onClick={() => open(detail.activeVersions[id + '_quality'], 'result')}>查看本集检查文件</button>}
                   </>
                 )}
               </div>

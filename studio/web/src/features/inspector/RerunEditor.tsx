@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { LoaderCircle, Play, X } from 'lucide-react'
 import type { CallKind, MediaRef, Params, RerunInput, Settings, TaskDetail, Trace } from '../../types'
-import { currentImage, relatedNodes } from '../../data/selectors'
+import { relatedNodes } from '../../data/selectors'
 import { Choice, Field } from '../settings/ModelFields'
 
 function attachments(record: Trace): MediaRef[] {
@@ -34,26 +34,27 @@ export default function RerunEditor({
       : record.compiledPrompt!
   const [prompt, setPrompt] = useState(initial)
   const [kind, setKind] = useState<CallKind>(record.kind === 'local' ? 'codex_cli' : record.kind)
-  const [model, setModel] = useState(record.kind === 'local' ? settings.codex.model : record.model)
+  const [model, setModel] = useState(record.kind === 'local' || record.model === 'Codex CLI' ? settings.codex.model : record.model)
   const [params, setParams] = useState<Params>(
-    record.kind === 'local' ? { effort: settings.codex.effort } : record.params,
+    ds ? { reasoning_effort: settings.script.reasoning_effort, max_tokens: settings.script.max_tokens, ...record.params } : record.kind === 'local' ? { effort: settings.codex.effort } : record.params,
   )
   const [skill, setSkill] = useState(ds ? record.systemSkill : '')
-  const [payload, setPayload] = useState(ds ? JSON.stringify(record.userPayload, null, 2) : '')
-  const [inputs, setInputs] = useState(() => attachments(record))
+  const [payload, setPayload] = useState(ds ? JSON.stringify(record.rerunPayload ?? record.userPayload, null, 2) : '')
+  const [inputs, setInputs] = useState(() => record.kind === 'local'
+    ? (record.referencedImages ?? []).filter(ref => ref.url)
+    : attachments(record))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const downstream = relatedNodes(detail, record.nodeId, 'down')
   const pool = detail.assets
-    .filter((a) => a.asset_id !== record.nodeId && !downstream.has(a.asset_id))
-    .map((a) => currentImage(detail, a))
+    .filter((a) => a.media.url && a.asset_id !== record.nodeId && !downstream.has(a.asset_id))
+    .map((a) => a.media)
   const limit = kind === 'codex_cli' ? 5 : settings.gpt.max_reference_images
   function engine(next: 'codex_cli' | 'gpt_image') {
     setKind(next)
     if (next === 'codex_cli') {
       setModel(settings.codex.model)
       setParams({ effort: settings.codex.effort })
-      setInputs(inputs.slice(0, 5))
     } else {
       const g = settings.gpt
       setModel(g.model)
@@ -82,7 +83,7 @@ export default function RerunEditor({
   }
   return (
     <form className="rerun-form" onSubmit={submit}>
-      <p className="notice">模拟重跑将生成独立版本。采用后，工作台会展示选中的产物。</p>
+      <p className="notice">仅重跑当前节点。新产物写入独立版本目录，采用后更新制作包。</p>
       <div className="form-grid">
         {!ds && (
           <Field wide label="图像引擎">
@@ -167,7 +168,7 @@ export default function RerunEditor({
           <h3 className="subheading">
             输入附件{' '}
             <small>
-              {inputs.length}/{limit} · 拼板计作一张
+              {kind === 'codex_cli' && inputs.length > 5 ? inputs.length + ' 张 · 提交时自动拼板' : inputs.length + '/' + limit + ' · 拼板计作一张'}
             </small>
           </h3>
           <div className="attachment-list">
@@ -211,7 +212,7 @@ export default function RerunEditor({
           {downstream.size ? (
             [...downstream].map((id) => <code key={id}>{id}</code>)
           ) : (
-            <small>当前样本中没有后续节点。</small>
+            <small>当前节点没有下游产物。</small>
           )}
         </div>
       </details>
@@ -222,7 +223,7 @@ export default function RerunEditor({
       )}
       <button type="submit" disabled={busy} className="btn primary full">
         {busy ? <LoaderCircle /> : <Play />}
-        {busy ? '正在生成模拟版本…' : '执行重跑并落盘（模拟）'}
+        {busy ? '正在提交…' : '执行重跑并落盘'}
       </button>
     </form>
   )

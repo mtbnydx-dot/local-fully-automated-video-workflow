@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { provider } from './data/provider'
-import type { OpenRecord, StudioData } from './types'
+import type { OpenRecord, StudioData, TaskDetail, Trace } from './types'
 import BatchDialog from './features/tasks/BatchDialog'
 import TaskLobby from './features/tasks/TaskLobby'
 import Workspace from './features/workspace/Workspace'
@@ -39,38 +39,77 @@ export default function App() {
   const [batch, setBatch] = useState(false)
   const [inspect, setInspect] = useState<{ id: string; tab: InspectorTab } | null>(null)
   const [notice, setNotice] = useState('')
+  const [detail, setDetail] = useState<TaskDetail | null>(null)
+  const [episode, setEpisode] = useState('season')
+  const [versions, setVersions] = useState<Trace[]>([])
+  const [revision, setRevision] = useState(0)
   const refresh = async () => setData(await provider.load())
+  function report(e: unknown) { setError(e instanceof Error ? e.message : String(e)) }
   useEffect(() => {
-    void provider
-      .load()
-      .then((snapshot) => {
-        setTaskId(snapshot.tasks[0].task.id)
-        setData(snapshot)
-      })
-      .catch((e) => setError(String(e)))
+    provider.load().then(snapshot => {
+      setData(snapshot)
+      setTaskId(snapshot.tasks[0]?.id ?? '')
+    }).catch(report)
   }, [])
-  const simulating = data?.tasks.some((d) => d.task.batch && d.task.status === 'running')
+  const running = data?.tasks.some(t => t.status === 'running')
   useEffect(() => {
-    if (!simulating) return
-    const timer = window.setInterval(() => {
-      void refresh()
-    }, 1000)
+    if (page !== 'tasks' || !running) return
+    const timer = window.setInterval(() => { provider.listTasks().then(tasks =>
+      setData(previous => previous && { ...previous, tasks })).catch(report) }, 4000)
     return () => clearInterval(timer)
-  }, [simulating])
+  }, [page, running])
+  useEffect(() => {
+    if (page !== 'workspace' || !taskId) return
+    let active = true
+    let loading = false
+    let pending = false
+    let timer = 0
+    async function update() {
+      if (loading) { pending = true; return }
+      loading = true
+      try {
+        const next = await provider.detail(taskId, episode)
+        if (active) {
+          setDetail(next)
+          setData(previous => previous && { ...previous, tasks: previous.tasks.map(t => t.id === taskId ? next.task : t) })
+        }
+      } catch (e) { if (active) report(e) }
+      finally {
+        loading = false
+        if (pending && active) { pending = false; schedule() }
+      }
+    }
+    function schedule() {
+      if (!timer) timer = window.setTimeout(() => { timer = 0; void update() }, 1000)
+    }
+    const unsubscribe = provider.subscribe(taskId, update, schedule)
+    return () => { active = false; unsubscribe(); clearTimeout(timer) }
+  }, [page, taskId, episode, revision])
+  const recordId = inspect?.id
+  const callState = detail?.records.find(r => r.id === recordId)?.status
+  const liveDetail = callState === 'running' ? detail : null
+  useEffect(() => {
+    if (!recordId) { setVersions([]); return }
+    let active = true
+    provider.call(taskId, recordId).then(next => { if (active) setVersions(next) }).catch(e => { if (active) report(e) })
+    return () => { active = false }
+  }, [taskId, recordId, callState, liveDetail, revision])
   useEffect(() => {
     if (!notice) return
-    const timer = setTimeout(() => setNotice(''), 3000)
+    const timer = setTimeout(() => setNotice(''), 4500)
     return () => clearTimeout(timer)
   }, [notice])
   if (!data) return <main className="loading">{error || '正在打开 DramaFlow Studio…'}</main>
-  const detail = data.tasks.find((d) => d.task.id === taskId)!
-  const record = inspect && detail.records.find((r) => r.id === inspect.id)
+  const selectedTask = data.tasks.find(t => t.id === taskId)
+  const record = versions.find(r => r.id === recordId)
   function navigate(next: Page) {
     setPage(next)
     setInspect(null)
     window.scrollTo(0, 0)
   }
   function openTask(id: string) {
+    setDetail(null)
+    setEpisode('season')
     setTaskId(id)
     navigate('workspace')
   }
@@ -89,9 +128,9 @@ export default function App() {
         <div className="task-picker">
           <Layers3 size={15} />
           <select aria-label="快速切换剧集" value={taskId} onChange={(e) => openTask(e.target.value)}>
-            {data.tasks.map((d) => (
-              <option key={d.task.id} value={d.task.id}>
-                {d.task.title}
+            {data.tasks.map((task) => (
+              <option key={task.id} value={task.id}>
+                {task.title}{data.tasks.filter(t => t.title === task.title).length > 1 ? ' · ' + task.id : ''}
               </option>
             ))}
           </select>
@@ -100,7 +139,7 @@ export default function App() {
         <div className="top-actions">
           <span className="global-engines">
             <i />
-            DS v4.1 <b>·</b> {detail.task.imageProvider === 'codex' ? 'Codex CLI' : 'GPT Image'}
+            {selectedTask?.scriptModel || '本地剧本'} <b>·</b> {selectedTask?.imageProvider !== 'gpt' ? 'Codex CLI' : 'GPT Image'}
           </span>
           <button className="btn primary new-batch" onClick={() => setBatch(true)}>
             <Plus size={16} />
@@ -132,23 +171,26 @@ export default function App() {
             <Monitor size={18} />
           </span>
           <div>
-            <b>本地演示</b>
-            <small>更改保存在当前会话</small>
+            <b>本地制作服务</b>
+            <small>已连接工作目录</small>
           </div>
         </div>
       </aside>
       <main className="main">
         {page === 'tasks' && <TaskLobby tasks={data.tasks} open={openTask} />}
-        {page === 'workspace' && (
-          <Workspace key={taskId} detail={detail} open={open} closeInspector={() => setInspect(null)} />
-        )}
+        {error && <p className="error" role="alert">{error} <button className="text-button" onClick={() => setError('')}>关闭</button></p>}
+        {page === 'workspace' && (detail?.task.id === taskId
+          ? <Workspace key={taskId} detail={detail} selected={episode} setSelected={setEpisode} open={open} closeInspector={() => setInspect(null)} />
+          : <p className="empty">{taskId ? '正在读取制作归档…' : '新建批量任务后即可查看制作进度。'}</p>)}
         {page === 'prompts' && (
           <PromptWorkshop
             files={data.templates}
             save={async (path, value) => {
-              await provider.saveTemplate(path, value)
-              await refresh()
-              setNotice('模板已保存到当前会话')
+              try {
+                await provider.saveTemplate(path, value)
+                await refresh()
+                setNotice('模板已保存，旧版已备份')
+              } catch (e) { report(e) }
             }}
           />
         )}
@@ -156,9 +198,11 @@ export default function App() {
           <SettingsPage
             value={data.settings}
             onSave={async (value) => {
-              await provider.saveSettings(value)
-              await refresh()
-              setNotice('默认参数已保存')
+              try {
+                await provider.saveSettings(value)
+                await refresh()
+                setNotice('默认参数已保存')
+              } catch (e) { report(e) }
             }}
           />
         )}
@@ -170,31 +214,33 @@ export default function App() {
           start={async (input) => {
             const id = await provider.startTask(input)
             await refresh()
-            setTaskId(id)
             setBatch(false)
-            navigate('tasks')
-            setNotice('批量任务已启动 · 模拟运行')
+            openTask(id)
+            setNotice('批量任务已启动')
           }}
         />
       )}
-      {record && inspect && (
+      {record && inspect && detail && (
         <Inspector
           detail={detail}
           record={record}
+          versions={versions}
           settings={data.settings}
           tab={inspect.tab}
           open={open}
           close={() => setInspect(null)}
           run={async (input) => {
             const id = await provider.rerun(taskId, record.id, input)
-            await refresh()
+            setRevision(v => v + 1)
             open(id, 'result')
-            setNotice('模拟版本已生成，可与原版对比')
+            setNotice('重跑已提交，产物会写入新版本')
           }}
           adopt={async () => {
-            await provider.adoptVersion(taskId, record.id)
-            await refresh()
-            setNotice('已采用 v' + record.version)
+            try {
+              const result = await provider.adoptVersion(taskId, record.id)
+              setRevision(v => v + 1)
+              setNotice('已采用 v' + record.version + (result.waiting?.length ? ' · 待重跑 ' + result.waiting.join('、') : result.exported ? ' · 制作包已更新' : ''))
+            } catch (e) { report(e) }
           }}
         />
       )}

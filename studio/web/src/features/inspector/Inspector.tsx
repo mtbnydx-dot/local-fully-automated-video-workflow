@@ -11,6 +11,7 @@ export type InspectorTab = 'request' | 'result' | 'edit'
 interface Props {
   detail: TaskDetail
   record: Trace
+  versions: Trace[]
   settings: Settings
   tab: InspectorTab
   open: OpenRecord
@@ -18,10 +19,9 @@ interface Props {
   run: (input: RerunInput) => Promise<void>
   adopt: () => void
 }
-export default function Inspector({ detail, record, settings, tab, open, close, run, adopt }: Props) {
+export default function Inspector({ detail, record, versions, settings, tab, open, close, run, adopt }: Props) {
   const [width, setWidth] = useState(550)
-  const versions = detail.records.filter((r) => r.nodeId === record.nodeId).sort((a, b) => a.version - b.version)
-  const editable = record.kind !== 'local' || !!record.outputImage
+  const editable = record.status !== 'running' && (record.kind !== 'local' || !!record.outputImage)
   return (
     <aside className="inspector" aria-label="调用详情" style={{ width }}>
       <div
@@ -47,13 +47,14 @@ export default function Inspector({ detail, record, settings, tab, open, close, 
       <div className="inspector-scroll">
         <div className="inspector-intro">
           <div className="record-tags">
-            <span className="tag blue">{kinds[record.kind]}</span>
+            <span className="tag blue">{record.kind === 'deepseek_llm' && !record.model.startsWith('deepseek') ? record.model : kinds[record.kind]}</span>
             <span className={'state-text ' + record.status}>{statuses[record.status]}</span>
             <span className="origin">
-              {({ archive: '制作归档', sample: '演示样本', simulation: '模拟运行' } as const)[record.origin]}
+              {({ archive: '制作归档', revision: '重跑版本', sample: '演示样本', simulation: '模拟运行' } as const)[record.origin]}
             </span>
           </div>
           <h2>{record.label}</h2>
+          {record.error && <p className="error">{record.error}</p>}
           <div className="node-id">{record.nodeId}</div>
           <div className="record-facts">
             <span>
@@ -118,7 +119,7 @@ export default function Inspector({ detail, record, settings, tab, open, close, 
           ) : (
             <>
               <ResultPanel record={record} detail={detail} versions={versions} adopt={adopt} />
-              {record.origin === 'simulation' && (
+              {record.origin === 'revision' && (
                 <details className="request-fold" open>
                   <summary>受影响的下游节点</summary>
                   <div className="node-list">
@@ -128,7 +129,7 @@ export default function Inspector({ detail, record, settings, tab, open, close, 
                         <ChevronRight size={12} />
                       </button>
                     ))}
-                    {!relatedNodes(detail, record.nodeId, 'down').size && <small>当前样本中没有后续节点。</small>}
+                    {!relatedNodes(detail, record.nodeId, 'down').size && <small>当前节点没有下游产物。</small>}
                   </div>
                 </details>
               )}

@@ -1,7 +1,6 @@
 import { ArrowRight, ArrowUpRight, BookOpen, Boxes, MapPin, Users } from 'lucide-react'
 import type { OpenRecord, TaskDetail } from '../../types'
 import { CodeBlock } from '../../components/CodeBlock'
-import { currentImage } from '../../data/selectors'
 
 export default function SeasonOverview({
   detail,
@@ -49,8 +48,8 @@ export default function SeasonOverview({
             return (
               <details className="cast-card" key={c.id}>
                 <summary>
-                  {asset ? (
-                    <img loading="lazy" src={currentImage(detail, asset).url} alt="" />
+                  {asset?.media.url ? (
+                    <img loading="lazy" src={asset.media.url} alt="" />
                   ) : (
                     <span className="initial">{c.name[0]}</span>
                   )}

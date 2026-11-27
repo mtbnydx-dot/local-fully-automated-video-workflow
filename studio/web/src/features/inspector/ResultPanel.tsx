@@ -9,7 +9,7 @@ import { sceneShots } from '../../data/selectors'
 
 function ReadableScript({ record, detail }: { record: DeepSeekCall; detail: TaskDetail }) {
   const result = record.responseJson
-  if ('shots' in result)
+  if (Array.isArray(result.shots) && record.status !== 'failed')
     return (
       <>
         {sceneShots(detail, record).map((s) => (
@@ -22,19 +22,19 @@ function ReadableScript({ record, detail }: { record: DeepSeekCall; detail: Task
         ))}
       </>
     )
-  if ('events' in result) return <StoryText events={result.events as StoryEvent[]} detail={detail} />
-  if ('scenes' in result)
+  if (Array.isArray(result.events)) return <StoryText events={result.events as StoryEvent[]} detail={detail} />
+  if (Array.isArray(result.scenes))
     return (
       <>
         {(result.scenes as { id: string; events: StoryEvent[] }[]).map((s) => (
           <details className="scene-fold" open key={s.id}>
             <summary>{s.id}</summary>
-            <StoryText events={s.events} detail={detail} />
+            <StoryText events={s.events ?? []} detail={detail} />
           </details>
         ))}
       </>
     )
-  if ('episodes' in result)
+  if (Array.isArray(result.episodes))
     return (
       <div className="story-text">
         <h3>{String(result.title)}</h3>
@@ -56,7 +56,7 @@ function ReadableScript({ record, detail }: { record: DeepSeekCall; detail: Task
         <CodeBlock title="issues" value={result.issues} />
       </div>
     )
-  return <p className="story-text">{String(result.material_map)}</p>
+  return <CodeBlock title="response.content" value={result} />
 }
 
 export default function ResultPanel({
@@ -71,11 +71,12 @@ export default function ResultPanel({
   adopt: () => void
 }) {
   const [raw, setRaw] = useState(false)
-  const [compare, setCompare] = useState(record.origin === 'simulation' && versions.length > 1)
+  const [compare, setCompare] = useState(record.origin === 'revision' && record.status === 'success' && versions.length > 1)
   const others = versions.filter((row) => row.id !== record.id)
   const [otherId, setOtherId] = useState(others.at(-1)?.id)
   const other = others.find((row) => row.id === otherId)
-  const current = detail.activeVersions[record.nodeId] === record.id
+  const available = (record.status === 'success' || record.status === 'retry') && (!('outputImage' in record) || !!record.outputImage?.url)
+  const current = available && detail.activeVersions[record.nodeId] === record.id
   const image = 'outputImage' in record ? record.outputImage : null
   return (
     <>
@@ -87,7 +88,7 @@ export default function ResultPanel({
             当前生效
           </span>
         ) : (
-          record.status !== 'failed' && (
+          available && (
             <button className="btn small" onClick={adopt}>
               设为当前生效版本
             </button>
@@ -100,6 +101,7 @@ export default function ResultPanel({
           </button>
         )}
       </div>
+      {record.status === 'running' && <p className="notice">正在调用模型，完成后自动显示产物。</p>}
       {compare && other ? (
         <>
           <label className="compare-choice">
@@ -136,7 +138,7 @@ export default function ResultPanel({
             )
           )}
         </>
-      ) : image ? (
+      ) : image?.url ? (
         <ImagePreview image={image} />
       ) : record.kind === 'deepseek_llm' ? (
         <>
@@ -155,6 +157,7 @@ export default function ResultPanel({
           )}
         </>
       ) : null}
+      {record.kind === 'deepseek_llm' && record.rawResponse != null && <details className="request-fold"><summary>原始模型响应</summary><CodeBlock title="response.json" value={record.rawResponse} /></details>}
       {record.kind === 'deepseek_llm' && (
         <details className="request-fold" open={record.checkIssues.length > 0}>
           <summary>阶段检查 · {record.checkIssues.length} 条</summary>
@@ -166,11 +169,12 @@ export default function ResultPanel({
         <details className="request-fold">
           <summary>Worker 状态与回填回执</summary>
           <CodeBlock title="worker_status.json" value={record.workerStatusJson} />
+          {record.workerResult && <CodeBlock title="result.md" value={record.workerResult} />}
           <CodeBlock title="imagepipe accept" value={record.receipt} />
         </details>
       )}
       {record.kind === 'gpt_image' && (
-        <CodeBlock title="API 响应元数据" value={{ request_id: record.requestId, usage: record.usage }} />
+        <CodeBlock title="API 响应元数据" value={record.rawResponse ?? { request_id: record.requestId, usage: record.usage }} />
       )}
       {record.kind === 'local' &&
         Object.entries(record.contents).map(([name, value]) => (

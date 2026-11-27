@@ -27,6 +27,7 @@ export default function BatchDialog({
     settings,
   })
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   function set<K extends keyof BatchInput>(key: K, value: BatchInput[K]) {
     setInput({ ...input, [key]: value })
   }
@@ -35,10 +36,12 @@ export default function BatchDialog({
       <form
         onSubmit={async (e) => {
           e.preventDefault()
+          setBusy(true)
           try {
             await start(input)
           } catch (error) {
             setError((error as Error).message)
+            setBusy(false)
           }
         }}
       >
@@ -60,7 +63,7 @@ export default function BatchDialog({
                   id="source-path"
                   required
                   value={input.sourceFile}
-                  onChange={(e) => set('sourceFile', e.target.value)}
+                  onChange={(e) => setInput({ ...input, sourceFile: e.target.value, sourceText: undefined })}
                   placeholder="materials/原著.txt"
                 />
                 <label className="btn">
@@ -69,9 +72,12 @@ export default function BatchDialog({
                   <input
                     type="file"
                     accept=".txt,.md,text/plain"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const f = e.target.files?.[0]
-                      if (f) set('sourceFile', f.name)
+                      if (f) {
+                        const sourceText = await f.text()
+                        setInput(current => ({ ...current, sourceFile: f.name, sourceText }))
+                      }
                     }}
                   />
                 </label>
@@ -186,11 +192,11 @@ export default function BatchDialog({
           )}
         </div>
         <footer className="dialog-footer">
-          <small>本次在浏览器中模拟执行</small>
+          <small>任务将在本机后台执行</small>
           <button type="button" className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn primary">
+          <button className="btn primary" disabled={busy}>
             <Play />
             启动批量任务
           </button>
