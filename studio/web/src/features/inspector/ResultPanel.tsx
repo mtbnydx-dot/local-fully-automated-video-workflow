@@ -1,0 +1,184 @@
+import { useState } from 'react'
+import { Check, GitCompareArrows } from 'lucide-react'
+import { CodeBlock } from '../../components/CodeBlock'
+import { DiffView } from '../../components/DiffView'
+import { ImagePreview } from '../../components/Media'
+import { ShotFields, StoryText } from '../workspace/ScriptPipeline'
+import type { DeepSeekCall, StoryEvent, TaskDetail, Trace } from '../../types'
+import { sceneShots } from '../../data/selectors'
+
+function ReadableScript({ record, detail }: { record: DeepSeekCall; detail: TaskDetail }) {
+  const result = record.responseJson
+  if ('shots' in result)
+    return (
+      <>
+        {sceneShots(detail, record).map((s) => (
+          <details key={s.id} className="scene-fold" open>
+            <summary>
+              {s.id} · {s.duration}s
+            </summary>
+            <ShotFields shot={s} detail={detail} />
+          </details>
+        ))}
+      </>
+    )
+  if ('events' in result) return <StoryText events={result.events as StoryEvent[]} detail={detail} />
+  if ('scenes' in result)
+    return (
+      <>
+        {(result.scenes as { id: string; events: StoryEvent[] }[]).map((s) => (
+          <details className="scene-fold" open key={s.id}>
+            <summary>{s.id}</summary>
+            <StoryText events={s.events} detail={detail} />
+          </details>
+        ))}
+      </>
+    )
+  if ('episodes' in result)
+    return (
+      <div className="story-text">
+        <h3>{String(result.title)}</h3>
+        <p>{String(result.logline)}</p>
+        {(result.episodes as { id: string; title: string; summary: string }[]).map((ep) => (
+          <section key={ep.id}>
+            <h4>
+              {ep.id} · {ep.title}
+            </h4>
+            <p>{ep.summary}</p>
+          </section>
+        ))}
+      </div>
+    )
+  if ('summary' in result)
+    return (
+      <div className="story-text">
+        <p>{String(result.summary)}</p>
+        <CodeBlock title="issues" value={result.issues} />
+      </div>
+    )
+  return <p className="story-text">{String(result.material_map)}</p>
+}
+
+export default function ResultPanel({
+  record,
+  versions,
+  detail,
+  adopt,
+}: {
+  record: Trace
+  versions: Trace[]
+  detail: TaskDetail
+  adopt: () => void
+}) {
+  const [raw, setRaw] = useState(false)
+  const [compare, setCompare] = useState(record.origin === 'simulation' && versions.length > 1)
+  const others = versions.filter((row) => row.id !== record.id)
+  const [otherId, setOtherId] = useState(others.at(-1)?.id)
+  const other = others.find((row) => row.id === otherId)
+  const current = detail.activeVersions[record.nodeId] === record.id
+  const image = 'outputImage' in record ? record.outputImage : null
+  return (
+    <>
+      <div className="result-toolbar">
+        <strong>v{record.version} 产物</strong>
+        {current ? (
+          <span className="status complete">
+            <Check size={12} />
+            当前生效
+          </span>
+        ) : (
+          record.status !== 'failed' && (
+            <button className="btn small" onClick={adopt}>
+              设为当前生效版本
+            </button>
+          )
+        )}
+        {others.length > 0 && (
+          <button className={'btn small ' + (compare ? 'chosen' : '')} onClick={() => setCompare(!compare)}>
+            <GitCompareArrows />
+            版本对比
+          </button>
+        )}
+      </div>
+      {compare && other ? (
+        <>
+          <label className="compare-choice">
+            对照版本
+            <select aria-label="对照版本" value={otherId} onChange={(e) => setOtherId(e.target.value)}>
+              {others.map((v) => (
+                <option key={v.id} value={v.id}>
+                  v{v.version}
+                </option>
+              ))}
+            </select>
+            <span>与 v{record.version} 对比</span>
+          </label>
+          {record.kind === 'deepseek_llm' && other.kind === 'deepseek_llm' ? (
+            <DiffView
+              before={JSON.stringify(other.responseJson, null, 2)}
+              after={JSON.stringify(record.responseJson, null, 2)}
+              labels={['v' + other.version, 'v' + record.version]}
+            />
+          ) : (
+            image &&
+            'outputImage' in other &&
+            other.outputImage && (
+              <div className="image-compare">
+                <figure>
+                  <figcaption>v{other.version}</figcaption>
+                  <ImagePreview image={other.outputImage} />
+                </figure>
+                <figure>
+                  <figcaption>v{record.version}</figcaption>
+                  <ImagePreview image={image} />
+                </figure>
+              </div>
+            )
+          )}
+        </>
+      ) : image ? (
+        <ImagePreview image={image} />
+      ) : record.kind === 'deepseek_llm' ? (
+        <>
+          <div className="segment">
+            <button className={!raw ? 'selected' : ''} onClick={() => setRaw(false)}>
+              剧本阅读
+            </button>
+            <button className={raw ? 'selected' : ''} onClick={() => setRaw(true)}>
+              原始 JSON
+            </button>
+          </div>
+          {raw ? (
+            <CodeBlock title="response.content" value={record.responseJson} />
+          ) : (
+            <ReadableScript record={record} detail={detail} />
+          )}
+        </>
+      ) : null}
+      {record.kind === 'deepseek_llm' && (
+        <details className="request-fold" open={record.checkIssues.length > 0}>
+          <summary>阶段检查 · {record.checkIssues.length} 条</summary>
+          <CodeBlock title="checks" value={record.checkIssues} />
+          {record.status === 'failed' && <CodeBlock title="rejected · 原始候选" value={record.responseJson} />}
+        </details>
+      )}
+      {record.kind === 'codex_cli' && (
+        <details className="request-fold">
+          <summary>Worker 状态与回填回执</summary>
+          <CodeBlock title="worker_status.json" value={record.workerStatusJson} />
+          <CodeBlock title="imagepipe accept" value={record.receipt} />
+        </details>
+      )}
+      {record.kind === 'gpt_image' && (
+        <CodeBlock title="API 响应元数据" value={{ request_id: record.requestId, usage: record.usage }} />
+      )}
+      {record.kind === 'local' &&
+        Object.entries(record.contents).map(([name, value]) => (
+          <details className="request-fold" key={name}>
+            <summary>{name}</summary>
+            <CodeBlock title={name} value={value} />
+          </details>
+        ))}
+    </>
+  )
+}

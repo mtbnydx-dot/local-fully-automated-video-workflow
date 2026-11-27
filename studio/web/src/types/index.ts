@@ -1,0 +1,265 @@
+export type ScriptStage = 'reading' | 'season' | 'openings' | 'plans' | 'drafts' | 'review' | 'exported'
+export type ImageEngine = 'codex' | 'gpt'
+export type CallKind = 'deepseek_llm' | 'codex_cli' | 'gpt_image'
+export type Params = Record<string, string | number | boolean>
+export type Progress = { done: number; total: number }
+export interface Settings {
+  script: {
+    model: string
+    reasoning_effort: string
+    concurrency: number
+    max_tokens: number
+    stop_after: string
+    long_review: string
+  }
+  codex: {
+    model: string
+    effort: string
+    jobs_per_worker: number
+    max_active_jobs: number
+    auto_scene_anchors: boolean
+  }
+  gpt: {
+    model: string
+    quality: string
+    complexity: string
+    native_width: number
+    native_height: number
+    images_per_minute: number
+    max_reference_images: number
+  }
+}
+export interface BatchInput {
+  title: string
+  sourceFile: string
+  scope: 'window' | 'chapters' | 'book'
+  chapterFirst: number
+  chapterLast: number
+  seasonNumber: number
+  episodeCount: number
+  episodeMinutes: number
+  imageProvider: ImageEngine
+  episodes: string
+  settings: Settings
+}
+export interface DramaTask {
+  id: string
+  title: string
+  sourceFile: string
+  episodeCount: number
+  scriptStage: ScriptStage
+  imageProvider: ImageEngine
+  sharedAssetProgress: Progress
+  firstFrameProgress: Progress
+  status: 'running' | 'complete' | 'pending'
+  updatedAt: string
+  scriptRunDir: string | null
+  deliveryDir: string | null
+  imageRunDir: string | null
+  codexWorkersDir: string | null
+  logline: string
+  covers: string[]
+  scopeLabel: string
+  batch?: BatchInput
+}
+export interface Character {
+  id: string
+  name: string
+  appearance_en: string
+  voice_en: string
+  dramatic_profile_zh?: string
+  wardrobes: { id: string; description_en: string }[]
+}
+export interface PlaceOrProp {
+  id: string
+  name: string
+  description_en: string
+}
+export interface Outline {
+  id: string
+  title: string
+  hook: string
+  summary: string
+  cliffhanger: string
+  start_state: string
+  end_state: string
+  source_ranges?: [number, number][]
+  required_events?: string[]
+}
+export interface SeasonArtifact {
+  title: string
+  logline: string
+  style_en: string
+  render_style_en?: string
+  characters: Character[]
+  locations: PlaceOrProp[]
+  props: PlaceOrProp[]
+  episodes: Outline[]
+  season_bible: string
+  quality: unknown
+  scope: unknown
+}
+export interface StoryEvent {
+  id: string
+  action_zh?: string
+  speaker_id?: string
+  text_zh?: string
+  voiceover?: boolean
+}
+export interface Shot {
+  id: string
+  scene_id: string
+  location_id: string
+  time_of_day: string
+  duration: number
+  characters: { id: string; wardrobe_id: string }[]
+  prop_ids: string[]
+  story_events: StoryEvent[]
+  dialogue: { speaker_id: string; text_zh: string; delivery_en: string }[]
+  visual_en: string
+  camera_en: string
+  soundscape_en: string
+  first_frame_prompt_en: string
+  scene_anchor_shot_id: string
+}
+export interface PackageShot {
+  id: string
+  prompt: string
+  duration: number
+  seed: number
+  asset_bindings: { asset_id: string; path: string; role: string; prompt_ref: string }[]
+}
+export interface SceneDesignShot extends Pick<
+  Shot,
+  'duration' | 'camera_en' | 'visual_en' | 'soundscape_en' | 'first_frame_prompt_en'
+> {
+  id: string
+  character_ids: string[]
+  prop_ids: string[]
+  event_refs: { event_id: string; delivery_en?: string }[]
+}
+export interface EpisodeArtifact {
+  id: string
+  title: string
+  synopsis: string
+  script: string
+  shots: Shot[]
+  packageShots: PackageShot[]
+  sceneIds: string[]
+  shotCount: number
+  frameProgress: Progress
+  duration: number
+  hasSample: boolean
+}
+export interface MediaRef {
+  url: string
+  label: string
+  path: string
+  assetIds: string[]
+}
+export interface ImageAsset {
+  asset_id: string
+  purpose: string
+  path: string
+  title: string
+  media: MediaRef
+  prompt_en: string
+  episode_id?: string
+  shot_id?: string
+  scene_id?: string
+  scene_anchor_shot_id?: string
+  reference_asset_ids: string[]
+  mode: string
+  status: string
+}
+interface RecordBase {
+  id: string
+  taskId: string
+  episodeId?: string
+  nodeId: string
+  label: string
+  attempt: number
+  version: number
+  status: 'success' | 'retry' | 'failed'
+  model: string
+  params: Params
+  startedAt: string
+  elapsedSeconds: number
+  error?: string
+  origin: 'archive' | 'sample' | 'simulation'
+  files: string[]
+}
+export interface DeepSeekCall extends RecordBase {
+  kind: 'deepseek_llm'
+  systemSkill: string
+  systemTemplate: string
+  templatePath: string
+  userPayload: unknown
+  responseJson: Record<string, unknown>
+  usage: Record<string, number>
+  reasoningChars: number
+  checkIssues: { code: string; message: string; severity: string }[]
+}
+export interface CodexCall extends RecordBase {
+  kind: 'codex_cli'
+  workerId: string
+  commandSh: string
+  workerPromptMd: string
+  toolArgsPrompt: string
+  referencedImages: MediaRef[]
+  referenceSheets: MediaRef[]
+  outputImage: MediaRef
+  toolArgs: Record<string, unknown>
+  workerJob: unknown
+  workerStatusJson: unknown
+  receipt: unknown
+}
+export interface GptCall extends RecordBase {
+  kind: 'gpt_image'
+  compiledPrompt: string
+  referencedImages: MediaRef[]
+  outputImage: MediaRef
+  size: string
+  quality: string
+  complexity: string
+  requestId: string
+  usage: Record<string, number>
+}
+export type CallRecord = DeepSeekCall | CodexCall | GptCall
+export interface LocalArtifact extends RecordBase {
+  kind: 'local'
+  contents: Record<string, unknown>
+  upstream: string[]
+  compiledPrompt?: string
+  outputImage?: MediaRef
+}
+export type Trace = CallRecord | LocalArtifact
+export interface TaskDetail {
+  task: DramaTask
+  season: SeasonArtifact | null
+  episodes: EpisodeArtifact[]
+  assets: ImageAsset[]
+  records: Trace[]
+  activeVersions: Record<string, string>
+  dependencies: Record<string, string[]>
+}
+export interface PromptTemplateFile {
+  path: string
+  content: string
+  original: string
+}
+export interface StudioData {
+  tasks: TaskDetail[]
+  templates: PromptTemplateFile[]
+  settings: Settings
+}
+export interface RerunInput {
+  kind: CallKind
+  model: string
+  prompt: string
+  params: Params
+  systemSkill: string
+  userPayload: unknown
+  attachments: MediaRef[]
+}
+export type OpenRecord = (id: string, tab?: 'request' | 'result' | 'edit') => void
