@@ -3,6 +3,7 @@
 import argparse
 import json
 import shlex
+import shutil
 from pathlib import Path
 
 
@@ -79,9 +80,17 @@ def _unassigned_requests(handoff: dict, run_dir: Path, assigned: set[str], episo
     return requests
 
 
+def _codex_bin() -> str:
+    found = shutil.which("codex")
+    if found:
+        return found
+    candidate = Path.home() / ".local/bin/codex"
+    return str(candidate) if candidate.is_file() else "codex"
+
+
 def _worker_command(directory: Path, repository: Path, model: str, effort: str) -> str:
     arguments = [
-        "codex", "exec", "--ephemeral", "--model", model, "--enable", "image_generation",
+        _codex_bin(), "exec", "--ephemeral", "--model", model, "--enable", "image_generation",
         "-c", f'model_reasoning_effort="{effort}"',
         "-c", 'approval_policy="never"',
         "--sandbox", "danger-full-access", "--cd", str(repository),
