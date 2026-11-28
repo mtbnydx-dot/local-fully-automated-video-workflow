@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from videopipe.inputs import load_config
+from videopipe.prompts import template_text
 from videopipe.models import PipelineConfig
 
 from .export import export_season
@@ -70,7 +71,8 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
                    context_tokens: int = CONTEXT_TOKENS,
                    production_config: Path | None = None, notes_path: Path | None = None,
                    delivery: Path | None = None, stop_after: str | None = None,
-                   review_reasoning_effort: str | None = None, long_review: str = "off") -> dict:
+                   review_reasoning_effort: str | None = None, long_review: str = "off",
+                   prompt_overrides: dict[str, str] | None = None) -> dict:
     state_file = out / "run.json"
     previous = read_json(state_file) if state_file.exists() else {}
     if previous:
@@ -102,6 +104,9 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
         raise ValueError("Long-form openings require a workflow that supports a clip of at least 5 seconds")
     reading = {"chapters": list(chapters) if chapters else None, "whole_book_season": whole_book_season,
                "context_tokens": context_tokens, "max_tokens": getattr(client, "max_tokens", DEFAULT_MAX_TOKENS)}
+    # A Studio resume keeps the original reading window while later calls use the edited output budget.
+    if prompt_overrides is not None and previous.get("reading"):
+        reading["max_tokens"] = previous["reading"]["max_tokens"]
     state = {"source": str(source_path.resolve()), "model": client.model,
              "endpoint": client.endpoint, "mode": "long_form", "brief": brief, "reading": reading,
              "planning_effort": client.reasoning_effort, "writing_effort": client.reasoning_effort,
@@ -115,10 +120,10 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
             raise ValueError("Use a new output directory for a different source, prompt schema or duration plan")
         state["started_at"] = previous["started_at"]
     write_json(state_file, state)
-    skill = (ROOT / "skills/short-drama-writing/SKILL.md").read_text(encoding="utf-8")
+    skill = template_text(ROOT / "skills/short-drama-writing/SKILL.md", prompt_overrides)
 
     def prompt(name):
-        template = (ROOT / "prompt/script" / f"scriptpipe_{name}.txt").read_text(encoding="utf-8")
+        template = template_text(ROOT / "prompt/script" / f"scriptpipe_{name}.txt", prompt_overrides)
         return f"{skill}\n\n# 当前阶段任务\n\n{template}"
 
     notes = notes_path.read_text(encoding="utf-8") if notes_path else ""
@@ -285,7 +290,7 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
         write_json(out / "quality.json", quality)
         if pause("review"):
             return state
-        summary = export_season(season, episodes, delivery, config)
+        summary = export_season(season, episodes, delivery, config, prompt_overrides=prompt_overrides)
         write_json(delivery / "quality.json", quality)
         if quality["open_errors"]:
             summary["status"] = "needs_text_revision_images_pending"

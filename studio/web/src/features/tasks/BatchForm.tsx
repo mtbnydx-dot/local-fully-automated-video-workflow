@@ -1,21 +1,25 @@
 import { useState } from 'react'
 import { BookOpen, FolderOpen, Images, Play } from 'lucide-react'
-import { Dialog } from '../../components/Dialog'
+import ServerFiles, { textSuffixes } from '../../components/ServerFiles'
+import { request } from '../../data/httpProvider'
+import { StepOptions } from '../../components/Steps'
+import TaskPrompts from './TaskPrompts'
 import ModelFields, { Field } from '../settings/ModelFields'
-import type { BatchInput, ImageEngine, Settings } from '../../types'
+import type { BatchInput, ImageEngine, PromptTemplateFile, Settings } from '../../types'
 
-export default function BatchDialog({
+export default function BatchForm({
   settings,
-  onClose,
+  files,
   start,
 }: {
   settings: Settings
-  onClose: () => void
+  files: PromptTemplateFile[]
   start: (batch: BatchInput) => Promise<void>
 }) {
   const [input, setInput] = useState<BatchInput>({
     title: '',
-    sourceFile: '',
+    sourceFile: '', notes: '', prompts: {},
+    stopAt: ['reading','season','openings','plans','drafts','review','exported'].indexOf(settings.script.stop_after) + 1 || 11,
     scope: 'window',
     chapterFirst: 1,
     chapterLast: 10,
@@ -26,26 +30,28 @@ export default function BatchDialog({
     episodes: '',
     settings,
   })
+  const [picker, setPicker] = useState<'source' | 'notes' | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   function set<K extends keyof BatchInput>(key: K, value: BatchInput[K]) {
     setInput({ ...input, [key]: value })
   }
   return (
-    <Dialog title="新建批量任务" onClose={onClose} className="batch-dialog">
+    <section className="panel batch-form">
+      <h2>新建制作任务</h2>
       <form
         onSubmit={async (e) => {
           e.preventDefault()
+          setError('')
           setBusy(true)
           try {
             await start(input)
           } catch (error) {
             setError((error as Error).message)
-            setBusy(false)
-          }
+          } finally { setBusy(false) }
         }}
       >
-        <div className="dialog-scroll">
+        <div>
           <div className="form-grid">
             <Field label="剧名" wide>
               <input
@@ -66,23 +72,14 @@ export default function BatchDialog({
                   onChange={(e) => setInput({ ...input, sourceFile: e.target.value, sourceText: undefined })}
                   placeholder="materials/原著.txt"
                 />
-                <label className="btn">
-                  <FolderOpen />
-                  选择文件
-                  <input
-                    type="file"
-                    accept=".txt,.md,text/plain"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0]
-                      if (f) {
-                        const sourceText = await f.text()
-                        setInput(current => ({ ...current, sourceFile: f.name, sourceText }))
-                      }
-                    }}
-                  />
-                </label>
+                <button type="button" className="btn" onClick={() => setPicker('source')}><FolderOpen /> 服务器选取</button>
               </div>
             </div>
+            <Field label="改编指导 · Notes" wide>
+              <textarea rows={4} value={input.notes} onChange={e => set('notes', e.target.value)} placeholder="人物、节奏、改写方向…" />
+            </Field>
+            <button type="button" className="text-button" onClick={() => setPicker('notes')}><FolderOpen size={15} /> 从服务器载入 Notes</button>
+            <Field label="自动执行终点" wide><select value={input.stopAt} onChange={e => set('stopAt', Number(e.target.value))}><StepOptions /></select></Field>
             <Field label="原著范围" wide>
               <select value={input.scope} onChange={(e) => set('scope', e.target.value as BatchInput['scope'])}>
                 <option value="window">默认单窗</option>
@@ -148,7 +145,7 @@ export default function BatchDialog({
               <BookOpen size={17} />
               剧本参数 <small>DeepSeek v4.1</small>
             </summary>
-            <ModelFields settings={input.settings} update={(v) => set('settings', v)} group="script" />
+            <ModelFields settings={input.settings} update={(v) => set('settings', v)} group="script" taskLevel />
           </details>
           <section className="form-section">
             <h3>
@@ -185,6 +182,9 @@ export default function BatchDialog({
               />
             </details>
           </section>
+          <details className="form-section"><summary>任务级 Prompt · {Object.keys(input.prompts ?? {}).length} 项覆盖</summary>
+            <TaskPrompts files={files} overrides={input.prompts ?? {}} change={v => set('prompts', v)} />
+          </details>
           {error && (
             <p className="error" role="alert">
               {error}
@@ -192,16 +192,18 @@ export default function BatchDialog({
           )}
         </div>
         <footer className="dialog-footer">
-          <small>任务将在本机后台执行</small>
-          <button type="button" className="btn" onClick={onClose}>
-            取消
-          </button>
+          <small>在开发机后台执行</small>
           <button className="btn primary" disabled={busy}>
             <Play />
             启动批量任务
           </button>
         </footer>
       </form>
-    </Dialog>
+      {picker && <ServerFiles title={picker === 'source' ? '选择服务器原著' : '选择改编指导'} suffixes={textSuffixes} close={() => setPicker(null)}
+        select={path => {
+          if (picker === 'source') set('sourceFile', path)
+          else request<{ text: string }>('fs/text?' + new URLSearchParams({ path })).then(r => setInput(v => ({ ...v, notes: r.text }))).catch(e => setError(e.message))
+        }} />}
+    </section>
   )
 }

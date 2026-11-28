@@ -86,7 +86,7 @@ export default function RequestPanel({
           {!r.rawRequest && <small>按该次归档参数还原的请求</small>}
           <CodeBlock title="compiled prompt" value={r.compiledPrompt} />
           <CodeBlock
-            title={r.referencedImages.length ? '/v1/images/edits' : '/v1/images/generations'}
+            title={r.kind === 'qwen_image' ? 'Qwen · 归档任务参数' : r.referencedImages.length ? '/v1/images/edits' : '/v1/images/generations'}
             value={r.rawRequest ?? {
               model: r.model,
               prompt: r.compiledPrompt,

@@ -1,21 +1,30 @@
 import argparse
 import asyncio
+import json
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .artifacts import detail
 from .catalog import discover, summary
-from .files import IMAGE_EXTENSIONS, ROOT, STORE, project_file, save_template, templates, write_json
-from .jobs import image_config, start_batch
-from .records import CallIndex
-from .schema import Batch, Edit, Settings, settings
+from .files import IMAGE_EXTENSIONS, TEXT_EXTENSIONS, ROOT, STORE, browse, project_file, relative, save_template, templates, thumbnail, write_json
+from .jobs import image_config, resume, save_edits, start_batch, stop, task_edits
+from .live import active_runs
+from .records import call_index
+from .schema import Batch, Edit, Resume, Settings, TaskEdits, settings
+from .trials import codex_status, image_trial, last_trial, script_trial
 from .scripts import current_payload
-from .versions import adopt, start_revision
+from .versions import adopt, rerun_nodes, start_revision
 
 app = FastAPI(title="DramaFlow Studio")
+app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=3)
+app.get("/api/dry-run/last")(last_trial)
+app.post("/api/dry-run/script")(script_trial)
+app.post("/api/dry-run/image")(image_trial)
+app.post("/api/dry-run/codex/check")(codex_status)
 
 
 def task_for(key):
@@ -40,7 +49,9 @@ def missing_file(request, exc):
 
 @app.get("/api/tasks")
 def tasks():
-    return sorted((summary(t) for t in discover().values()), key=lambda t: t["updatedAt"], reverse=True)
+    all_tasks = discover()
+    live = active_runs(all_tasks.values())
+    return sorted((summary(t, live=live.get(t.id)) for t in all_tasks.values()), key=lambda t: t["updatedAt"], reverse=True)
 
 
 @app.post("/api/tasks/start", status_code=202)
@@ -50,18 +61,19 @@ def start(batch: Batch):
 
 @app.get("/api/tasks/{key}")
 def get_task(key: str, episode: str | None = None):
-    return detail(task_for(key), episode)
+    task = task_for(key)
+    return detail(task, episode, active_runs([task]).get(key))
 
 
 @app.get("/api/tasks/{key}/calls")
 def calls(key: str):
-    return list(CallIndex(task_for(key)).rows.values())
+    return list(call_index(task_for(key)).rows.values())
 
 
 @app.get("/api/tasks/{key}/calls/{record}")
 def call(key: str, record: str):
     task = task_for(key)
-    index = CallIndex(task)
+    index = call_index(task)
     if record not in index.rows:
         raise HTTPException(404, "调用不存在")
     node = index.rows[record]["nodeId"]
@@ -81,6 +93,15 @@ def rerun(key: str, kind: Literal["script", "image"], edit: Edit):
         raise HTTPException(400, f"请求中缺少节点或参数 {exc}") from exc
 
 
+class Downstream(BaseModel):
+    nodes: list[str]
+
+
+@app.post("/api/tasks/{key}/rerun-downstream", status_code=202)
+def rerun_downstream(key: str, data: Downstream):
+    return rerun_nodes(task_for(key), data.nodes)
+
+
 class Selection(BaseModel):
     recordId: str
 
@@ -94,8 +115,66 @@ def select(key: str, body: Selection):
 
 
 @app.get("/api/media")
-def get_media(path: str):
-    return FileResponse(project_file(path, IMAGE_EXTENSIONS))
+def get_media(path: str, w: int | None = Query(default=None, ge=1, le=4096), fmt: Literal["webp"] = "webp", v: str = ""):
+    image = project_file(path, IMAGE_EXTENSIONS)
+    return FileResponse(thumbnail(image, w) if w else image,
+                        headers={"Cache-Control": "public, max-age=31536000, immutable" if w or v else "no-cache"})
+
+
+@app.get("/api/fs")
+def filesystem(path: str = ".", suffixes: str = ""):
+    return browse(path, {s.strip().lower() for s in suffixes.split(",") if s.strip()})
+
+
+@app.get("/api/fs/text")
+def get_text(path: str):
+    file = project_file(path, TEXT_EXTENSIONS)
+    return {"relPath": relative(file), "text": file.read_text(encoding="utf-8-sig")}
+
+
+@app.get("/api/tasks/{key}/options")
+def options(key: str):
+    return task_edits(task_for(key))
+
+
+@app.put("/api/tasks/{key}/options")
+def edit_options(key: str, data: TaskEdits):
+    save_edits(task_for(key), data)
+    return {"saved": True}
+
+
+@app.post("/api/tasks/{key}/resume", status_code=202)
+def continue_task(key: str, data: Resume):
+    resume(task_for(key), data.stopAt)
+    return {"id": key}
+
+
+@app.post("/api/tasks/{key}/stop")
+def stop_task(key: str):
+    stop(task_for(key))
+    return {"id": key}
+
+
+@app.get("/api/tasks/{key}/logs")
+def logs(key: str, after: str = "{}"):
+    task = task_for(key)
+    positions = json.loads(after)
+    sources = [task.store / "worker.log", task.work / "api/events.jsonl", *(r / "events.jsonl" for r in task.images)]
+    entries = []
+    for file in sources:
+        if not file.is_file():
+            continue
+        name = relative(file)
+        size = file.stat().st_size
+        offset = positions.get(name, max(0, size - 8192))
+        if size != offset:
+            with file.open("rb") as log:
+                log.seek(offset)
+                chunk = log.read(65536)
+                entries.append({"relPath": name, "text": chunk.decode("utf-8", "replace")})
+                offset = log.tell()
+        positions[name] = offset
+    return {"entries": entries, "after": positions}
 
 
 @app.get("/api/prompts")
@@ -137,7 +216,8 @@ def events(key: str, request: Request):
             sources.append(path)
 
     def files():
-        return [*sources, *task.revisions.glob("*/*/api/events.jsonl"), *task.revisions.glob("*/*/image/events.jsonl")]
+        stages = (ROOT / "runs/imagepipe" / key).glob("*/step*/events.jsonl")
+        return [*dict.fromkeys([*sources, *stages]), *task.revisions.glob("*/*/api/events.jsonl"), *task.revisions.glob("*/*/image/events.jsonl")]
 
     async def stream():
         offsets = {p: p.stat().st_size for p in files() if p.is_file()}

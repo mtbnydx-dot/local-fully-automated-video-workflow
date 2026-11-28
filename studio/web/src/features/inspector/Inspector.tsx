@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { ChevronsLeftRight, ChevronRight, FileJson2, PanelRightClose, PencilLine } from 'lucide-react'
-import { formattedDate, kinds, relatedNodes, statuses } from '../../data/selectors'
+import { ChevronsLeftRight, FileJson2, PanelRightClose, PencilLine } from 'lucide-react'
+import { formattedDate, kinds, statuses } from '../../data/selectors'
 import { CodeBlock } from '../../components/CodeBlock'
 import type { OpenRecord, RerunInput, Settings, TaskDetail, Trace } from '../../types'
+import PathCopy from '../../components/PathCopy'
+import ImpactPanel from './ImpactPanel'
 import RequestPanel from './RequestPanel'
 import ResultPanel from './ResultPanel'
 import RerunEditor from './RerunEditor'
@@ -17,11 +19,12 @@ interface Props {
   open: OpenRecord
   close: () => void
   run: (input: RerunInput) => Promise<void>
+  changed: () => void
   adopt: () => void
 }
-export default function Inspector({ detail, record, versions, settings, tab, open, close, run, adopt }: Props) {
+export default function Inspector({ detail, record, versions, settings, tab, open, close, run, adopt, changed }: Props) {
   const [width, setWidth] = useState(550)
-  const editable = record.status !== 'running' && (record.kind !== 'local' || !!record.outputImage)
+  const editable = record.status !== 'running' && !(record.origin === 'revision' && record.status === 'pending') && (record.kind !== 'local' || !!record.outputImage)
   return (
     <aside className="inspector" aria-label="调用详情" style={{ width }}>
       <div
@@ -50,12 +53,17 @@ export default function Inspector({ detail, record, versions, settings, tab, ope
             <span className="tag blue">{record.kind === 'deepseek_llm' && !record.model.startsWith('deepseek') ? record.model : kinds[record.kind]}</span>
             <span className={'state-text ' + record.status}>{statuses[record.status]}</span>
             <span className="origin">
-              {({ archive: '制作归档', revision: '重跑版本', sample: '演示样本', simulation: '模拟运行' } as const)[record.origin]}
+              {({ archive: '制作归档', reconstructed: '按当前模板重建', revision: '重跑版本', sample: '演示样本', simulation: '模拟运行' } as const)[record.origin]}
             </span>
           </div>
           <h2>{record.label}</h2>
           {record.error && <p className="error">{record.error}</p>}
-          <div className="node-id">{record.nodeId}</div>
+          <div className="node-id">{record.nodeId}</div><PathCopy path={record.relPath} show />
+          {record.replayOnly && <p className="notice">历史 CLI 独有节点，采用的结果保存为本节点的归档版本。</p>}
+          {record.origin === 'reconstructed' && <p className="notice">此处的请求草稿由当前模板和上游产物重建。历史原始请求未归档。</p>}
+          {!!detail.dependencies[record.nodeId]?.length && <details className="request-fold"><summary>输入来源 · 上游产物</summary><div className="node-list">
+            {detail.dependencies[record.nodeId].filter(id => detail.activeVersions[id]).map(id => <button key={id} onClick={() => open(detail.activeVersions[id])}>{id} ↗</button>)}
+          </div></details>}
           <div className="record-facts">
             <span>
               模型<b>{record.model}</b>
@@ -85,6 +93,7 @@ export default function Inspector({ detail, record, versions, settings, tab, ope
           </div>
           <details className="record-meta">
             <summary>调用参数与文件</summary>
+            {record.relPaths?.map(p => <PathCopy key={p} path={p} show />)}
             <CodeBlock
               title="运行参数"
               value={{
@@ -119,20 +128,7 @@ export default function Inspector({ detail, record, versions, settings, tab, ope
           ) : (
             <>
               <ResultPanel record={record} detail={detail} versions={versions} adopt={adopt} />
-              {record.origin === 'revision' && (
-                <details className="request-fold" open>
-                  <summary>受影响的下游节点</summary>
-                  <div className="node-list">
-                    {[...relatedNodes(detail, record.nodeId, 'down')].map((id) => (
-                      <button key={id} onClick={() => open(detail.activeVersions[id])}>
-                        {id}
-                        <ChevronRight size={12} />
-                      </button>
-                    ))}
-                    {!relatedNodes(detail, record.nodeId, 'down').size && <small>当前节点没有下游产物。</small>}
-                  </div>
-                </details>
-              )}
+              <ImpactPanel detail={detail} node={record.nodeId} open={open} changed={changed} />
             </>
           )}
         </div>

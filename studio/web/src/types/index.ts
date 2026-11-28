@@ -3,6 +3,11 @@ export type ImageEngine = 'codex' | 'gpt'
 export type CallKind = 'deepseek_llm' | 'codex_cli' | 'gpt_image'
 export type Params = Record<string, string | number | boolean>
 export type Progress = { done: number; total: number }
+export interface StepProgress extends Progress {
+  number: number
+  status: 'done' | 'running' | 'paused' | 'partial' | 'pending'
+}
+export interface TaskOptions { notes: string; settings: Settings; prompts: Record<string, string> }
 export interface Settings {
   script: {
     model: string
@@ -32,6 +37,9 @@ export interface Settings {
 export interface BatchInput {
   title: string
   sourceFile: string
+  stopAt?: number
+  notes?: string
+  prompts?: Record<string, string>
   sourceText?: string
   scope: 'window' | 'chapters' | 'book'
   chapterFirst: number
@@ -49,10 +57,14 @@ export interface DramaTask {
   sourceFile: string
   episodeCount: number
   scriptStage: ScriptStage
-  imageProvider: ImageEngine
+  imageProvider: ImageEngine | 'qwen'
+  relPath?: string
+  steps?: StepProgress[]
+  job?: { currentStep?: number; completedStep?: number; targetStep?: number; elapsedSeconds?: number; segmentStarted?: number; interrupted?: boolean }
+  external?: { pid: number; step: number; elapsedSeconds: number }
   sharedAssetProgress: Progress
   firstFrameProgress: Progress
-  status: 'running' | 'complete' | 'pending' | 'failed'
+  status: 'running' | 'complete' | 'pending' | 'failed' | 'paused'
   phase?: string
   error?: string
   updatedAt: string
@@ -63,6 +75,7 @@ export interface DramaTask {
   codexWorkersDir: string | null
   logline: string
   covers: string[]
+  coverMedia?: MediaRef[]
   scopeLabel: string
   batch?: BatchInput
 }
@@ -91,6 +104,7 @@ export interface Outline {
   required_events?: string[]
 }
 export interface SeasonArtifact {
+  paths?: Record<string, string>
   title: string
   logline: string
   style_en: string
@@ -143,6 +157,8 @@ export interface SceneDesignShot extends Pick<
   event_refs: { event_id: string; delivery_en?: string }[]
 }
 export interface EpisodeArtifact {
+  scriptRelPath?: string
+  relPath?: string
   id: string
   title: string
   synopsis: string
@@ -158,12 +174,18 @@ export interface EpisodeArtifact {
   hasSample: boolean
 }
 export interface MediaRef {
+  relPath?: string
+  thumbUrl?: string
+  originalUrl?: string
+  originalRelPath?: string
   url: string
   label: string
   path: string
   assetIds: string[]
 }
 export interface ImageAsset {
+  relPath?: string
+  step?: number
   asset_id: string
   purpose: string
   path: string
@@ -179,6 +201,10 @@ export interface ImageAsset {
   status: string
 }
 interface RecordBase {
+  relPath?: string
+  replayOnly?: boolean
+  relPaths?: string[]
+  step?: number
   id: string
   taskId: string
   episodeId?: string
@@ -192,7 +218,7 @@ interface RecordBase {
   startedAt: string
   elapsedSeconds: number
   error?: string
-  origin: 'archive' | 'revision' | 'sample' | 'simulation'
+  origin: 'archive' | 'revision' | 'sample' | 'simulation' | 'reconstructed'
   files: string[]
 }
 export interface DeepSeekCall extends RecordBase {
@@ -226,7 +252,7 @@ export interface CodexCall extends RecordBase {
   receipt: unknown
 }
 export interface GptCall extends RecordBase {
-  kind: 'gpt_image'
+  kind: 'gpt_image' | 'qwen_image'
   rawRequest?: unknown
   rawResponse?: unknown
   compiledPrompt: string
@@ -250,6 +276,7 @@ export interface LocalArtifact extends RecordBase {
 export type Trace = CallRecord | LocalArtifact
 export type TraceHeader = RecordBase & { kind: Trace['kind']; workerId?: string }
 export interface TaskDetail<R extends TraceHeader = TraceHeader> {
+  selectedEpisode?: string
   task: DramaTask
   season: SeasonArtifact | null
   episodes: EpisodeArtifact[]

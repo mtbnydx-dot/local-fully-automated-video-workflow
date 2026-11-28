@@ -9,7 +9,7 @@ export const stages = {
   review: '校验审阅',
   exported: '制作包导出',
 } as const
-export const kinds = { deepseek_llm: 'DS v4.1', codex_cli: 'Codex CLI', gpt_image: 'GPT Image', local: '本地产物' }
+export const kinds = { deepseek_llm: 'DS v4.1', codex_cli: 'Codex CLI', gpt_image: 'GPT Image', qwen_image: 'Qwen 历史归档', local: '本地产物' }
 export const statuses = { success: '成功', retry: '重试通过', failed: '失败', running: '执行中', pending: '待生成' }
 export const purposes: Record<string, string> = {
   character_identity: '身份图',
@@ -42,12 +42,15 @@ export function sceneShots(detail: TaskDetail, record: DeepSeekCall) {
 export function relatedNodes(detail: TaskDetail, nodeId: string, direction: 'up' | 'down') {
   const found = new Set<string>()
   const stack = [nodeId]
+  let edges = detail.dependencies
+  if (direction === 'down') {
+    edges = {}
+    for (const [child, parents] of Object.entries(detail.dependencies))
+      for (const parent of parents) (edges[parent] ??= []).push(child)
+  }
   while (stack.length) {
     const id = stack.pop()!
-    const neighbors =
-      direction === 'up'
-        ? detail.dependencies[id]
-        : Object.keys(detail.dependencies).filter((key) => detail.dependencies[key].includes(id))
+    const neighbors = edges[id]
     for (const next of neighbors ?? []) {
       if (!found.has(next)) {
         found.add(next)

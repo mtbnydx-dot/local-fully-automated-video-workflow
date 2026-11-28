@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
 from imagepipe.cli import _load_config
 from scriptpipe.llm import DEFAULT_CONCURRENCY, DEFAULT_MAX_TOKENS, DEFAULT_MODEL
@@ -56,6 +56,9 @@ class Batch(BaseModel):
     title: str = Field(min_length=1)
     sourceFile: str = Field(min_length=1)
     sourceText: str | None = None
+    notes: str = ""
+    prompts: dict[str, str] = {}
+    stopAt: int | None = Field(default=None, ge=1, le=11)
     scope: Literal["window", "chapters", "book"]
     chapterFirst: int = Field(ge=1)
     chapterLast: int = Field(ge=1)
@@ -82,3 +85,33 @@ class Edit(BaseModel):
     systemSkill: str = ""
     userPayload: dict = {}
     attachments: list[Attachment] = []
+
+
+class TaskEdits(BaseModel):
+    notes: str = ""
+    settings: Settings
+    prompts: dict[str, str] = {}
+
+
+class Resume(BaseModel):
+    stopAt: int = Field(ge=1, le=11)
+
+
+class ScriptTrial(BaseModel):
+    model: str = Field(min_length=1)
+    reasoning_effort: Literal["low", "high", "max"] = "high"
+    max_tokens: int = Field(gt=0)
+    temperature: float = Field(default=0.7, ge=0, le=2)
+    system: str = ""
+    user: JsonValue
+
+
+class ImageTrial(BaseModel):
+    provider: Literal["codex", "gpt"]
+    model: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+    references: list[str] = []
+    effort: Literal["low", "medium", "high"] = "high"
+    quality: str = "auto"
+    complexity: str = "high"
+    size: str = Field(default="1152x2048", pattern=r"^\d+x\d+$")

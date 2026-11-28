@@ -1,112 +1,81 @@
 import { useState } from 'react'
-import { BookOpen, Columns3, Film, Images, Layers3, ListTree, ScrollText } from 'lucide-react'
+import { ArrowUpRight, Columns3, Film, Layers3, ListTree, Play, ScrollText } from 'lucide-react'
 import type { OpenRecord, TaskDetail } from '../../types'
-import { stages } from '../../data/selectors'
-import { BatchSummary, TaskStatus } from '../tasks/TaskLobby'
+import { StepStrip, stepNames } from '../../components/Steps'
+import PathCopy from '../../components/PathCopy'
+import { request, taskPath } from '../../data/httpProvider'
+import { kinds, statuses } from '../../data/selectors'
+import { TaskStatus } from '../tasks/TaskLobby'
 import ImageAssets from './ImageAssets'
 import ScriptPipeline from './ScriptPipeline'
 import SeasonOverview from './SeasonOverview'
 import Storyboard from './Storyboard'
 import Timeline from './Timeline'
 
-const episodeTabs = [
-  { id: 'script', title: 'Script 流水线', icon: ScrollText },
-  { id: 'images', title: 'Image 资产与首帧', icon: Images },
-  { id: 'board', title: '分镜图文对照', icon: Columns3 },
-  { id: 'calls', title: '调用时间线', icon: ListTree },
-]
-const seasonTabs = [
-  { id: 'overview', title: '剧集设定', icon: BookOpen },
-  { id: 'images', title: '共享参考图库', icon: Images },
-  { id: 'calls', title: '调用时间线', icon: ListTree },
-]
-
-export default function Workspace({
-  detail,
-  open,
-  closeInspector,
-  selected, setSelected,
-}: {
-  selected: string
-  setSelected: (id: string) => void
-  detail: TaskDetail
-  open: OpenRecord
-  closeInspector: () => void
+export default function Workspace({ detail, open, closeInspector, selected, setSelected, refresh }: {
+  selected: string; setSelected: (id: string) => void; detail: TaskDetail; open: OpenRecord; closeInspector: () => void; refresh: () => void
 }) {
-  const [tab, setTab] = useState('overview')
+  const [choice, setChoice] = useState<number>()
+  const [tab, setTab] = useState('stage')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   const { task } = detail
-  const episode = detail.episodes.find((e) => e.id === selected)
-  const tabs = episode ? episodeTabs : seasonTabs
+  const ep = detail.episodes.find(e => e.id === selected)
+  const active = detail.records.filter(r => detail.activeVersions[r.nodeId] === r.id)
+  const available = active.filter(r => r.episodeId === ep?.id && (r.status === 'success' || r.status === 'retry')).map(r => r.step ?? 0)
+  const step = choice ?? (ep ? [3,4,5,6,7,10,11].find(n => available.includes(n)) ?? 2 : detail.season ? 2 : 1)
+  const rows = active.filter(r => r.step === step && (step < 3 || (ep ? r.episodeId === ep.id : !r.episodeId || (step !== 6 && step !== 7))))
   function selectEpisode(id: string) {
     closeInspector()
     setSelected(id)
-    setTab(id === 'season' ? 'overview' : episode && tab !== 'overview' ? tab : 'script')
+    setChoice(undefined)
+    setTab('stage')
   }
-  return (
-    <section className="page workspace">
-      <header className="page-heading">
-        <div>
-          <div className="heading-line">
-            <h1>{task.title}</h1>
-            <TaskStatus status={task.status} />
-          </div>
-          <p>
-            <Film size={15} />
-            {task.scopeLabel} · {task.episodeCount} 集<span className="separator">/</span>
-            {episode ? episode.title : '剧集工作台'}
-          </p>
-        </div>
-      </header>
-      <nav className="episode-strip" aria-label="集数切换">
-        <button className={selected === 'season' ? 'active' : ''} onClick={() => selectEpisode('season')}>
-          <Layers3 size={16} />
-          季级总览
-        </button>
-        {detail.episodes.map((ep) => (
-          <button
-            className={selected === ep.id ? 'active' : ''}
-            key={ep.id}
-            onClick={() => selectEpisode(ep.id)}
-            title={ep.title}
-          >
-            <i className={'script-dot ' + (task.batch && task.status === 'running' ? 'running' : '')} />
-            <b>{ep.id}</b>
-            <small>
-              {ep.frameProgress.done}/{ep.frameProgress.total}
-            </small>
-          </button>
-        ))}
-      </nav>
-      <div className="tabs workspace-tabs">
-        {tabs.map(({ id, title, icon: Icon }) => (
-          <button
-            key={id}
-            className={tab === id ? 'active' : ''}
-            onClick={() => {
-              setTab(id)
-              closeInspector()
-            }}
-          >
-            <Icon size={16} />
-            {title}
-          </button>
-        ))}
-      </div>
-      {task.error && <p className="error">{task.error}</p>}
-      {tab === 'calls' ? (
-        <Timeline key={selected} detail={detail} episode={episode?.id} open={open} />
-      ) : !detail.season ? (
-        <>{task.batch && <BatchSummary task={task} />}
-        <p className="empty">当前阶段 · {stages[task.scriptStage]}。实际请求可在调用时间线查看。</p></>
-      ) : tab === 'images' ? (
-        <ImageAssets key={selected} detail={detail} episode={episode?.id} open={open} />
-      ) : episode && tab === 'script' ? (
-        <ScriptPipeline key={selected} detail={detail} episode={episode} open={open} />
-      ) : episode && tab === 'board' ? (
-        <Storyboard detail={detail} episode={episode} open={open} />
-      ) : (
-        <SeasonOverview detail={detail} selectEpisode={selectEpisode} open={open} />
-      )}
-    </section>
-  )
+  function selectStep(n: number) {
+    closeInspector()
+    if (!ep && [3,4,5,10,11].includes(n) && detail.episodes.length) setSelected(detail.episodes[0].id)
+    setChoice(n)
+    setTab('stage')
+  }
+  async function next() {
+    setBusy(true)
+    try { await request(taskPath(task.id) + '/resume', 'POST', { stopAt: (task.job?.completedStep ?? 0) + 1 }); refresh() }
+    catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+  return <section className="page workspace"><header className="page-heading"><div>
+    <div className="heading-line"><h1>{task.title}</h1><TaskStatus status={task.status} /><PathCopy path={task.relPath} /></div>
+    <p><Film size={15} />{task.scopeLabel} · {task.episodeCount} 集<span className="separator">/</span>{ep?.title ?? '整季工作台'}</p>
+    </div>{task.batch && task.status === 'paused' && <button className="btn primary" disabled={busy} onClick={next}><Play />继续执行下一步</button>}</header>
+    <nav className="episode-strip" aria-label="集数切换">
+      <button className={selected === 'season' ? 'active' : ''} onClick={() => selectEpisode('season')}><Layers3 size={16} />季级总览</button>
+      {detail.episodes.map(e => <button key={e.id} title={e.title} className={selected === e.id ? 'active' : ''} onClick={() => selectEpisode(e.id)}>
+        <i className="script-dot" /><b>{e.id}</b><small>{e.frameProgress.done}/{e.frameProgress.total}</small></button>)}
+    </nav>
+    <StepStrip steps={task.steps} active={step} select={selectStep} />
+    <div className="tabs workspace-tabs">
+      <button className={tab === 'stage' ? 'active' : ''} onClick={() => setTab('stage')}><ScrollText size={16} />Step {step} · {stepNames[step - 1]}</button>
+      {ep && <button className={tab === 'board' ? 'active' : ''} onClick={() => setTab('board')}><Columns3 size={16} />分镜图文对照</button>}
+      <button className={tab === 'calls' ? 'active' : ''} onClick={() => setTab('calls')}><ListTree size={16} />调用时间线</button>
+    </div>
+    {(task.error || error) && <p className="error">{error || task.error}</p>}
+    {detail.selectedEpisode !== selected ? <p className="empty">正在读取所选范围…</p> :
+      tab === 'calls' ? <Timeline key={selected} detail={detail} episode={ep?.id} open={open} /> :
+      tab === 'board' && ep ? <Storyboard detail={detail} episode={ep} open={open} /> :
+      step >= 8 ? <ImageAssets key={selected + step} detail={detail} episode={ep?.id} step={step} open={open} /> :
+      <>
+        {rows.length > 0 && <section className="panel stage-rows" aria-label="阶段产物">{rows.map(r => <div key={r.id} title={r.relPath}>
+          <button className="stage-name" onClick={() => open(r.id, 'result')}><strong>{r.label}</strong><code>{r.nodeId}</code></button>
+          <PathCopy path={r.relPath} /><span className="stage-kind">{r.origin === 'reconstructed' ? '当前模板草稿' : kinds[r.kind]}</span>
+          <small className={'state-text ' + r.status}>{statuses[r.status]}</small>
+          <button className="text-button" onClick={() => open(r.id, r.kind === 'local' ? 'result' : 'request')}>{r.kind === 'local' ? '查看文件' : '查看请求'} ↗</button>
+          {r.kind !== 'local' && <button className="btn small" onClick={() => open(r.id, 'edit')}>{r.status === 'pending' && step === 6 ? '发起审阅' : '改 Prompt 重跑'}</button>}
+        </div>)}</section>}
+        {step === 2 && detail.season && <SeasonOverview detail={detail} selectEpisode={selectEpisode} open={open} />}
+        {step >= 3 && step <= 5 && ep && <ScriptPipeline step={step} detail={detail} episode={ep} />}
+        {step === 7 && ep?.script && <article className="panel section-pad readable-script" title={ep.scriptRelPath}><h3>{ep.title}<PathCopy path={ep.scriptRelPath} /></h3><pre>{ep.script}</pre>
+          <button className="text-button" onClick={() => setTab('board')}>查看分镜图文对照 <ArrowUpRight size={14} /></button></article>}
+        {!rows.length && !(step === 2 && detail.season) && <div className="panel empty">当前范围尚无此步产物。</div>}
+      </>}
+  </section>
 }

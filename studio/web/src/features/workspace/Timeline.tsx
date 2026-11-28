@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ArrowUpRight, Search, Terminal } from 'lucide-react'
+import PathCopy from '../../components/PathCopy'
 import { formattedDate, kinds, statuses } from '../../data/selectors'
 import type { OpenRecord, TaskDetail } from '../../types'
 
@@ -16,7 +17,7 @@ export default function Timeline({
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
   const calls = detail.records.filter(
-    (r) => r.kind !== 'local' && (!episode || r.episodeId === episode),
+    (r) => r.kind !== 'local' && r.origin !== 'reconstructed' && (!episode || r.episodeId === episode),
   )
   const visible = calls
     .filter(
@@ -47,7 +48,7 @@ export default function Timeline({
         </label>
         <select aria-label="调用类型" value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">全部类型</option>
-          {(['deepseek_llm', 'codex_cli', 'gpt_image'] as const).map((k) => (
+          {(['deepseek_llm', 'codex_cli', 'gpt_image', 'qwen_image'] as const).map((k) => (
             <option key={k} value={k}>
               {kinds[k]}
             </option>
@@ -76,7 +77,7 @@ export default function Timeline({
           </thead>
           <tbody>
             {visible.map((r) => (
-              <tr key={r.id} onClick={() => open(r.id)}>
+              <tr title={r.relPath} key={r.id} onClick={() => open(r.id)}>
                 <td>
                   <button
                     className="table-link"
@@ -100,7 +101,7 @@ export default function Timeline({
                 <td>{formattedDate(r.startedAt)}</td>
                 <td className="mono">{r.elapsedSeconds}s</td>
                 <td>
-                  <ArrowUpRight size={15} />
+                  <PathCopy path={r.relPath} /><ArrowUpRight size={15} />
                 </td>
               </tr>
             ))}

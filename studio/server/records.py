@@ -6,50 +6,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from imagepipe.cli import _load_config
-from imagepipe.plan import compile_plan
+from imagepipe.plan import _dependencies, compile_plan
 from scriptpipe.llm import parse_json
-from .files import ROOT, iso, manifest, media, read, text_file
+from .catalog import recorded_path
+from .files import ROOT, iso, manifest, media, read, relative, text_file
+from .steps import episode_of, image_step, script_node, script_path, script_step, script_template
+from .scripts import rebuild_record
 
 SEP = "\n\n# 当前阶段任务\n\n"
 STAGES = {"opening": "开场编剧", "plan": "分场规划", "draft": "装配剧本", "quality": "校验与审阅", "review": "分集审阅"}
-
-
-def script_node(name):
-    base = re.sub(r"_v\d+$", "", name)
-    if base == "long_season":
-        return "season"
-    if re.match(r"ep\d+_ep\d+_scene", base):
-        return base.split("_", 1)[1]
-    return re.sub(r"(_review)_\d+$", r"\1", base)
-
-
-def episode_of(node):
-    match = re.match(r"(ep\d+)(?:_|$)", node)
-    return match[1] if match else None
-
-
-def script_path(task, node):
-    if not task.script:
-        return None
-    ep = episode_of(node)
-    if node in ("season", "long_season"):
-        return task.script / "season.json"
-    if node == "season_review":
-        return task.script / "reviews/season_0.json"
-    if ep:
-        if node == ep:
-            return task.script / "drafts" / (ep + ".json")
-        part = node[len(ep) + 1:]
-        if part.startswith("scene"):
-            return task.script / "scenes" / ep / (node + ".json")
-        if part in ("opening", "plan", "draft"):
-            return task.script / (part + "s") / (ep + ".json")
-        if part == "review":
-            return task.script / "reviews" / (ep + "_0.json")
-    candidate = task.script / "reading" / (node + ".json")
-    if node == "seasons" or re.fullmatch(r"(source_paragraphs|source_maps)_\d+_\d+", node) or candidate.is_file():
-        return candidate
-    return None
 
 
 def record_base(task, node, key, kind, label, status, started, **fields):
@@ -66,15 +31,14 @@ class CallIndex:
         self.active = {}
         self.versions = Counter()
         self.slots = {s["asset_id"]: s for s in task.slots}
-        self.dependencies = {key: slot.get("reference_asset_ids", []) for key, slot in self.slots.items()}
+        self.dependencies, _ = _dependencies(list(self.slots), self.slots, {}, 16)
         self.plans = {}
-        self.names = {item["id"]: item["name"] for group in ("characters", "props", "locations")
+        self.originals = {}
+        self.names = {item["id"]: item.get("name") or item["id"] for group in ("characters", "props", "locations")
                       for item in task.season.get(group, [])}
         self._script_calls()
+        self.expected_scenes = 0
         self._local_artifacts()
-        for key, slot in self.slots.items():
-            if slot.get("scene_id") in self.active:
-                self.dependencies[key] = [*self.dependencies[key], slot["scene_id"]]
         for run in task.images:
             self._image_calls(run)
         for key, slot in self.slots.items():
@@ -91,10 +55,27 @@ class CallIndex:
             if "references" in chosen:
                 self.dependencies[path.parent.name] = chosen["references"]
 
+        self.image_steps = {}
+        for key, slot in self.slots.items():
+            refs = self.dependencies[key]
+            self.image_steps[key] = image_step(slot, refs, self.slots)
+            eid = slot.get("episode_id")
+            script = next((n for n in (slot.get("scene_id"), f"{eid}_draft", "season") if n in self.active), None)
+            if script and script not in refs:
+                self.dependencies[key] = [*refs, script]
+
     def add(self, row, source, activate=True):
         node = row["nodeId"]
         self.versions[node] += 1
         row.setdefault("version", self.versions[node])
+        row["step"] = (image_step(self.slots[node], self.dependencies[node], self.slots)
+                       if node in self.slots else script_step(node))
+        if not row.get("relPath"):
+            path = (self.task.package / self.slots[node]["path"] if node in self.slots else
+                    script_path(self.task, node) or (row["files"][0] if row["files"] else self.task.work))
+            if row["files"] and (row["origin"] == "revision" or not Path(path).exists()):
+                path = row["files"][0]
+            row["relPath"] = relative(path)
         self.rows[row["id"]] = row
         self.sources[row["id"]] = source
         if activate and (row["status"] in ("success", "retry") or node not in self.active):
@@ -140,50 +121,96 @@ class CallIndex:
             if not path.exists() and task.script:
                 path = task.script / "season.json"
             self.local("season", [path])
+        for path in sorted((task.work / "reading").glob("*.json")):
+            if path.stem not in self.active:
+                self.local(path.stem, [path])
+        self.local("paragraphs", [task.work / "source.paragraphs.json", task.work / "source.cleaned.txt"])
+        maps = [n for n in self.active if n.startswith(("source_maps_", "source_paragraphs_"))]
+        for node in maps:
+            first, last = map(int, node.split("_")[-2:])
+            self.dependencies[node] = ([r for r in maps if r.startswith("source_paragraphs_") and
+                first <= int(r.split("_")[-2]) <= int(r.split("_")[-1]) <= last] if node.startswith("source_maps_")
+                else ["paragraphs"] if "paragraphs" in self.active else [])
+        reading = [n for n in (*maps, "scope", "seasons") if n in self.active]
+        if "season" in self.active:
+            self.dependencies["season"] = reading or (["paragraphs"] if "paragraphs" in self.active else [])
+        if "seasons" in self.active:
+            self.dependencies["seasons"] = maps or (["paragraphs"] if "paragraphs" in self.active else [])
+            if "scope" in self.active:
+                self.dependencies["scope"] = ["seasons"]
+        self.local("export", [task.package / "overview.json", task.package / "season_bible.md", task.package / "screenplay.md"], ["season"])
+        self.local("checks", [task.work / "checks/assembled.json", task.work / "quality.json", task.package / "quality.json"])
+        checks_by_ep = defaultdict(list)
+        for path in sorted((task.work / "checks").glob("ep*.json")):
+            checks_by_ep[episode_of(path.stem)].append(path)
         for ep in task.season.get("episodes", []):
             eid = ep["id"]
             directory = task.package / "episodes" / eid
             draft = directory / "storyboard.json"
-            if not draft.exists() and task.script:
-                draft = task.script / "drafts" / (eid + ".json")
+            if not draft.exists():
+                draft = task.work / "drafts" / (eid + ".json")
             scenes = []
-            if task.script:
+            if task.work.exists():
                 for part in ("opening", "plan", "review"):
                     node = eid + "_" + part
                     path = script_path(task, node)
                     if path.is_file() and node not in self.active:
                         self.local(node, [path])
-                scenes = [p.stem for p in sorted((task.script / "scenes" / eid).glob("*.json"))]
+                scenes = [p.stem for p in sorted((task.work / "scenes" / eid).glob("*.json"))]
             if not scenes and draft.exists():
                 scenes = list(dict.fromkeys(s["scene_id"] for s in manifest(draft).get("shots", []) if s.get("scene_id")))
+            if (plan := script_path(task, eid + "_plan")).is_file():
+                self.expected_scenes += len(manifest(plan).get("scenes", []))
+            else:
+                self.expected_scenes += len(scenes)
             for sid in scenes:
                 if sid not in self.active:
                     path = script_path(task, sid)
                     self.local(sid, [path if path and path.exists() else draft], scene=sid)
-                self.dependencies[sid] = [eid + "_plan"] if eid + "_plan" in self.active else []
+                self.dependencies[sid] = [eid + "_plan"] if eid + "_plan" in self.active else ["season"]
             if draft.exists():
                 self.local(eid + "_draft", [draft, directory / "script.md", directory / "package.json"], scenes)
             quality = (task.script or task.package) / "quality.json"
-            checks = sorted((task.script / "checks").glob(eid + "*.json")) if task.script else []
+            checks = checks_by_ep[eid]
             if quality.is_file() or checks:
                 self.local(eid + "_quality", checks + [quality], [eid + "_draft"] if draft.exists() else [])
-            for part, upstream in (("opening", "season"), ("plan", eid + "_opening"), ("review", eid + "_draft")):
+            self.local(eid + "_export", [directory / n for n in ("script.md", "package.json", "storyboard.json", "image_slots.json")], [eid + "_draft"])
+            if eid + "_review" not in self.active:
+                self.local(eid + "_review", [])
+            for part, upstream in (("opening", "season"), ("plan", eid + "_opening" if eid + "_opening" in self.active else "season"), ("review", eid + "_draft" if draft.exists() else eid + "_plan" if eid + "_plan" in self.active else "season")):
                 if eid + "_" + part in self.active and upstream in self.active:
                     self.dependencies[eid + "_" + part] = [upstream]
 
+        drafts = [n for n in self.active if n.endswith("_draft")]
+        if task.season:
+            if "season_review" not in self.active:
+                path = script_path(task, "season_review")
+                self.local("season_review", [path])
+            self.dependencies["season_review"] = drafts or [n for n in self.active if n.endswith("_plan")] or ["season"]
+            if "checks" in self.active:
+                self.dependencies["checks"] = drafts
+            if "export" in self.active:
+                self.dependencies["export"] = [*drafts, "season"]
+
     def local(self, node, paths, deps=(), scene=None):
         paths = [p for p in paths if p and p.is_file()]
-        if not paths:
+        if not paths and not node.endswith("_review"):
             return
-        row = record_base(self.task, node, "file:" + node, "local", label_for(node), "success",
-                          iso(paths[0].stat().st_mtime), files=list(map(str, paths)), model="本地产物")
-        self.add(row, ("local", paths, scene))
+        reconstructed = script_template(node) is not None
+        row = record_base(self.task, node, "file:" + node, "deepseek_llm" if reconstructed else "local",
+                          label_for(node), "success" if paths else "pending",
+                          iso(paths[0].stat().st_mtime if paths else (self.task.package if self.task.package.exists() else ROOT).stat().st_mtime),
+                          files=list(map(str, paths)), model=self.task.script_state.get("model", "") if reconstructed else "本地产物",
+                          origin="reconstructed" if reconstructed else "archive",
+                          relPath=relative(paths[0] if paths else script_path(self.task, node)))
+        self.add(row, ("rebuild" if reconstructed else "local", paths, scene))
         self.dependencies[node] = list(deps)
 
     def _image_calls(self, run):
         plan = manifest(run / "tasks.json")
         config = plan["config"]
-        codex = config["provider"] == "codex"
+        provider = config.get("provider", "qwen")
+        codex = provider == "codex"
         owners = defaultdict(list)
         for file in sorted(run.glob("*worker*/jobs.json"), key=lambda p: p.stat().st_mtime):
             data = manifest(file)
@@ -196,10 +223,11 @@ class CallIndex:
         for item in plan["tasks"]:
             key = item["asset_id"]
             self.plans[key] = item
+            original = run / "originals" / (key + ".png")
+            if original.is_file():
+                self.originals[key] = original
             self.dependencies[key] = item["reference_ids"]
             slot = self.slots.get(key, {"asset_id": key})
-            if slot.get("scene_id") in self.active:
-                self.dependencies[key] = [*item["reference_ids"], slot["scene_id"]]
             state_row = state.get("tasks", {}).get(key, {})
             request = run / "requests" / (key + ".json")
             if not owners[key] and not request.is_file() and (state_row.get("reused") or not state_row.get("attempts")):
@@ -218,7 +246,7 @@ class CallIndex:
                     jobs = manifest(worker / "worker_status.json").get("jobs", [])
                     accepted = next((j for j in jobs if j.get("asset_id") == key), {})
                     outcome = "success" if accepted.get("status") in ("accepted", "completed") else "failed"
-                row = record_base(self.task, key, uid, "codex_cli" if codex else "gpt_image", self.slot_title(slot),
+                row = record_base(self.task, key, uid, "codex_cli" if codex else "qwen_image" if provider == "qwen" else "gpt_image", self.slot_title(slot),
                     outcome, iso(worker.stat().st_mtime if older else started), model=model, episodeId=slot.get("episode_id"),
                     workerId=worker.name if worker else "", attempt=max(i, state_row.get("attempts", 1)),
                     elapsedSeconds=0 if older else state_row.get("job_wall_seconds", 0), error=state_row.get("error"))
@@ -232,6 +260,20 @@ class CallIndex:
         self.add(row, ("asset", target))
 
     def full(self, key):
+        result = self._read_full(key)
+        result["relPath"] = self.rows[key]["relPath"]
+        result["step"] = self.rows[key]["step"]
+        result["replayOnly"] = result["kind"] == "deepseek_llm" and script_path(self.task, result["nodeId"]) is None
+        result["relPaths"] = list(dict.fromkeys(relative(p) for p in result["files"]))
+        images = [*result.get("referencedImages", []), *result.get("referenceSheets", [])]
+        if result.get("outputImage"):
+            images.append(result["outputImage"])
+        for image in images:
+            if "relPath" not in image:
+                image.update(relPath=relative(image["path"]), thumbUrl=image["url"] + "&w=480&fmt=webp" if image["url"] else "")
+        return result
+
+    def _read_full(self, key):
         row = dict(self.rows[key])
         node = row["nodeId"]
         source, *args = self.sources[key]
@@ -241,6 +283,8 @@ class CallIndex:
             return frozen
         if source == "revision":
             return full_revision(self, row, args[0])
+        if source == "rebuild":
+            return rebuild_record(self.task, row, *args)
         if source == "ds":
             return script_record(row, *args, self.task.script)
         if source == "image":
@@ -250,7 +294,8 @@ class CallIndex:
             slot = self.slots[node]
             if not plan:
                 config = _load_config(ROOT / "configs/imagepipe_codex.yaml", "codex")
-                compiled = compile_plan(self.task.package, config, [slot["episode_id"]] if slot.get("episode_id") else None)
+                compiled = compile_plan(self.task.package, config, [slot["episode_id"]] if slot.get("episode_id") else None,
+                                        prompt_overrides=manifest(self.task.store / "prompts.json"))
                 plan = asdict(next(t for t in compiled.tasks if t.asset_id == node))
             refs = [media(self.task.package / self.slots[k]["path"], self.slot_title(self.slots[k]), [k])
                     for k in plan["reference_ids"]]
@@ -303,15 +348,20 @@ def script_record(row, path, name, script):
 def image_record(index, row, run, item, state, worker, refs=None, older=False):
     key = row["nodeId"]
     config = manifest(run / "tasks.json")["config"]
-    original = Path(state.get("original") or run / "originals" / (key + ".png"))
+    original = recorded_path(state.get("original") or run / "originals" / (key + ".png"))
+    if not original.is_file() and state.get("status") == "completed" and key in index.slots:
+        original = index.task.package / index.slots[key]["path"]
     output = media(original, row["label"], [key])
     if refs is None:
         refs = []
         for ref in item["reference_ids"]:
             path = run / "originals" / (ref + ".png")
             if not path.is_file() and ref in index.plans:
-                path = Path(index.plans[ref]["target_path"])
+                path = recorded_path(index.plans[ref]["target_path"])
             refs.append(media(path, index.slot_title(index.slots.get(ref, {"asset_id": ref})), [ref]))
+    if row["kind"] == "qwen_image":
+        return row | dict(compiledPrompt=item["prompt"], referencedImages=refs, outputImage=output,
+                          rawRequest=item, rawResponse=state, params=config["generation"], requestId=state.get("job_id", ""), usage={})
     if row["kind"] == "gpt_image":
         gen = config["generation"]
         params = dict(quality=gen["quality"], complexity=gen["complexity"], size=f"{gen['native_width']}x{gen['native_height']}")
@@ -330,10 +380,10 @@ def image_record(index, row, run, item, state, worker, refs=None, older=False):
         start = 0
         for i, path in enumerate(paths):
             stop = start + size + (i < extra)
-            sheets.append(media(path, f"拼板 {i+1}", [asset for ref in refs[start:stop] for asset in ref["assetIds"]]))
+            sheets.append(media(recorded_path(path), f"拼板 {i+1}", [asset for ref in refs[start:stop] for asset in ref["assetIds"]]))
             start = stop
     elif len(paths) == len(refs):
-        refs = [media(p, r["label"], r["assetIds"]) for p, r in zip(paths, refs)]
+        refs = [media(recorded_path(p), r["label"], r["assetIds"]) for p, r in zip(paths, refs)]
     status = read(worker / "worker_status.json", {}) if worker else {}
     receipt = read(run / "responses" / (key + ".json"), {})
     if older:
@@ -379,3 +429,19 @@ def full_revision(index, row, directory):
     return row | dict(toolArgsPrompt=edit["prompt"], referencedImages=refs, referenceSheets=[], outputImage=out,
                       workerId="", commandSh="", workerPromptMd="", workerJob={}, workerStatusJson={}, receipt={},
                       toolArgs={"prompt": edit["prompt"], "referenced_image_paths": [r["path"] for r in refs]})
+
+
+_indexes = {}
+
+
+def call_index(task):
+    work = task.work
+    paths = [task.package / "image_slots.json", task.package / "overview.json", task.package / "episodes", task.package / "season.json",
+             work / "run.json", work / "season.json", task.store / "updated", task.store / "batch.json",
+             *(work / name for name in ("api", "checks", "reading", "openings", "plans", "scenes", "drafts", "reviews")),
+             *(run / name for run in task.images for name in ("tasks.json", "state.json", "cli_workers/jobs.json"))]
+    stamp = tuple((p, p.stat().st_mtime_ns if p.exists() else 0) for p in paths)
+    saved = _indexes.get(task.id)
+    if saved is None or saved[0] != stamp:
+        saved = _indexes[task.id] = (stamp, CallIndex(task))
+    return saved[1]

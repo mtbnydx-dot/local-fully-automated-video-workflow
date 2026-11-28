@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { BrainCircuit, Terminal, Image as Picture, Save } from 'lucide-react'
-import type { Settings } from '../../types'
+import TrialPanel from './TrialPanel'
+import type { PromptTemplateFile, Settings } from '../../types'
 import ModelFields from './ModelFields'
 
 const groups = [
@@ -10,27 +11,22 @@ const groups = [
 ] as const
 
 export default function SettingsPage({
-  value,
+  value, files,
   onSave,
 }: {
+  files: PromptTemplateFile[]
   value: Settings
   onSave: (value: Settings) => Promise<void>
 }) {
   const [draft, setDraft] = useState(value)
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        void onSave(draft)
-      }}
-      className="page"
-    >
+    <section className="page">
       <header className="page-heading">
         <div>
           <h1>模型与默认参数</h1>
           <p>新建批量任务使用这里保存的参数。</p>
         </div>
-        <button className="btn primary">
+        <button className="btn primary" onClick={() => onSave(draft)}>
           <Save />
           保存默认参数
         </button>
@@ -48,9 +44,10 @@ export default function SettingsPage({
               </div>
             </header>
             <ModelFields group={id} settings={draft} update={setDraft} />
+            <TrialPanel group={id} settings={draft} files={files} />
           </section>
         ))}
       </div>
-    </form>
+    </section>
   )
 }

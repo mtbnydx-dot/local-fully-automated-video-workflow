@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { GitBranch, Images } from 'lucide-react'
 import { purposes, relatedNodes } from '../../data/selectors'
-import type { ImageAsset, OpenRecord, TaskDetail } from '../../types'
+import PathCopy from '../../components/PathCopy'
+import type { OpenRecord, TaskDetail } from '../../types'
 
 export default function ImageAssets({
   detail,
-  episode,
+  episode, step,
   open,
 }: {
   detail: TaskDetail
+  step: number
   episode?: string
   open: OpenRecord
 }) {
@@ -20,29 +22,16 @@ export default function ImageAssets({
   const down = node ? relatedNodes(detail, node, 'down') : new Set<string>()
   const frames = detail.assets.filter((a) => a.purpose === 'first_frame' && a.episode_id === episode)
   const used = new Set(frames.flatMap((a) => [...relatedNodes(detail, a.asset_id, 'up')]))
-  const shared = detail.assets.filter((a) => a.purpose !== 'first_frame' && (!episode || used.has(a.asset_id)))
-  const followsAnchor = (a: ImageAsset) => a.reference_asset_ids.some((id) => id.startsWith('first-frame-'))
-  const groups = episode
-    ? [
-        { name: '共享参考图', assets: shared },
-        { name: '场景锚帧', assets: frames.filter((a) => !followsAnchor(a)) },
-        { name: '跟随首帧', assets: frames.filter(followsAnchor) },
-      ]
-    : [
-        'character_identity',
-        'character_identity_and_wardrobe',
-        'location_continuity_reference',
-        'prop_continuity_reference',
-      ].map((key) => ({
-        name: purposes[key],
-        assets: shared.filter((a) => a.purpose === key),
-      }))
+  const assets = detail.assets.filter(a => a.step === step && (step >= 10 ? a.episode_id === episode : !episode || !frames.length || used.has(a.asset_id)))
+  const groups = [...new Set(assets.map(a => a.purpose))].map(key => ({
+    name: purposes[key] || key, assets: assets.filter(a => a.purpose === key),
+  }))
   return (
     <section className="assets-section">
       <header className="section-title">
         <Images />
         <h2>{episode ? '资产与首帧' : '全季共享图库'}</h2>
-        <small>{shared.length + frames.length} 张</small>
+        <small>{assets.length} 张</small>
       </header>
       <div className="gallery-toolbar">
         <div className="segment">
@@ -76,11 +65,10 @@ export default function ImageAssets({
                 const relation =
                   node === id ? 'focused' : up.has(id) ? 'upstream' : down.has(id) ? 'downstream' : ''
                 const parents = a.reference_asset_ids.map(
-                  (ref) => detail.assets.find((item) => item.asset_id === ref)!.title,
+                  (ref) => detail.assets.find((item) => item.asset_id === ref)?.title ?? ref,
                 )
                 return (
-                  <button
-                    key={id}
+                  <div key={id} className="asset-wrap" title={a.relPath}><button
                     className={'asset-tile ' + relation}
                     onMouseEnter={() => setHover(id)}
                     onMouseLeave={() => setHover('')}
@@ -92,7 +80,7 @@ export default function ImageAssets({
                     }}
                   >
                     <div className="asset-picture">
-                      {a.media.url ? <img loading="lazy" src={a.media.url} alt={a.title} /> : <Images size={24} aria-label="待生成" />}
+                      {a.media.url ? <img loading="lazy" src={a.media.thumbUrl ?? a.media.url} alt={a.title} /> : <Images size={24} aria-label="待生成" />}
                       <span>{a.shot_id || purposes[a.purpose]}</span>
                     </div>
                     <strong>{a.title}</strong>
@@ -102,13 +90,13 @@ export default function ImageAssets({
                         ? (parents[0] ?? '人物') + ' → 服装'
                         : a.scene_id || (parents.length ? parents.length + ' 张参考图' : '基础素材')}
                     </small>
-                  </button>
+                  </button><PathCopy path={a.relPath} /></div>
                 )
               })}
             </div>
           </section>
         ))}
-      {!shared.length && !frames.length && <div className="panel empty">本集范围内暂无图像槽位。</div>}
+      {!assets.length && <div className="panel empty">本集范围内暂无图像槽位。</div>}
     </section>
   )
 }

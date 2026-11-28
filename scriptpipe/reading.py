@@ -101,12 +101,7 @@ async def prepare_source(path: Path, out: Path, client, prompt, planning_input: 
             season_map = await client.complete("seasons", seasons, {**planning_input, **material})
             _season_bounds(season_map, len(paragraphs))
             write_json(season_path, season_map)
-        ends = [s["end_paragraph"] for s in season_map["seasons"]]
-        if not 1 <= whole_book_season <= len(ends):
-            raise ValueError(f"Choose a season within 1–{len(ends)}; see {directory / 'seasons.json'}")
-        first, last = ([0] + ends)[whole_book_season - 1], ends[whole_book_season - 1]
-        context = {"season_number": whole_book_season, "season_count": len(ends),
-                   "season_logline": season_map["seasons"][whole_book_season - 1]["logline"]}
+        first, last, context = season_window(season_map, whole_book_season, season_path)
         budget -= _size(context)
     scope = {"source_range": [first + 1, last], **context}
     write_json(directory / "scope.json", scope)
@@ -139,6 +134,14 @@ async def _material(paragraphs, starts, weights, budget, read):
             raise ValueError("Reading summaries exceed the planning budget; increase --context-tokens")
         maps = await asyncio.gather(*(merge(maps[a:b]) for a, b in groups))
     return {"source_maps": maps}
+
+
+def season_window(season_map, number, season_path):
+    ends = [s["end_paragraph"] for s in season_map["seasons"]]
+    if not 1 <= number <= len(ends):
+        raise ValueError(f"Choose a season within 1–{len(ends)}; see {season_path}")
+    return ([0] + ends)[number - 1], ends[number - 1], {
+        "season_number": number, "season_count": len(ends), "season_logline": season_map["seasons"][number - 1]["logline"]}
 
 
 def _season_bounds(result, last):

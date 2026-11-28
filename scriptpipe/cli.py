@@ -40,6 +40,7 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS,
                         help=f"Per-call budget shared by thinking and final output (default: {DEFAULT_MAX_TOKENS})")
     parser.add_argument("--production-config", type=Path)
+    parser.add_argument("--prompt-overrides", type=Path, help="JSON mapping of repository template paths to task-specific prompt text")
     parser.add_argument("--notes", type=Path, help="Optional source-specific editorial notes")
     args = parser.parse_args()
     if args.concurrency < 1 or args.max_tokens < 1:
@@ -50,13 +51,15 @@ def main() -> None:
         client = GLMClient(load_key(args.env, key_name), args.output / "api", args.endpoint,
                            args.model, args.concurrency, args.reasoning_effort,
                            max_tokens=args.max_tokens)
+        overrides = json.loads(args.prompt_overrides.read_text()) if args.prompt_overrides else None
+        client.prompt_overrides = overrides
         try:
             result = await run_long(
                 args.source, args.output, client, episode_count=args.episodes, episode_minutes=args.episode_minutes,
                 chapters=args.chapters, whole_book_season=args.whole_book, context_tokens=args.context_tokens,
                 production_config=args.production_config, notes_path=args.notes, delivery=args.delivery,
                 stop_after=args.stop_after, review_reasoning_effort=args.review_reasoning_effort,
-                long_review=args.long_review,
+                long_review=args.long_review, prompt_overrides=overrides,
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
         finally:

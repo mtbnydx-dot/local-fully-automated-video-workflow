@@ -1,7 +1,7 @@
 import type { BatchInput, DramaTask, PromptTemplateFile, Settings, TaskDetail, Trace } from '../types'
 import type { DataProvider } from './provider'
 
-async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch('/api/' + path, {
     method,
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
@@ -13,13 +13,12 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
   return response.json()
 }
 
-const taskPath = (id: string) => 'tasks/' + encodeURIComponent(id)
+export const taskPath = (id: string) => 'tasks/' + encodeURIComponent(id)
 export const httpProvider: DataProvider = {
   subscribe(id, ready, changed) {
     const stream = new EventSource('/api/' + taskPath(id) + '/events')
     stream.addEventListener('ready', ready)
     stream.onmessage = changed
-    stream.onerror = changed
     return () => stream.close()
   },
   listTasks: () => request<DramaTask[]>('tasks'),

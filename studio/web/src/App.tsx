@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BookOpenText,
   Check,
@@ -10,13 +10,13 @@ import {
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
+  Plus, Workflow,
   SlidersHorizontal,
 } from 'lucide-react'
 import { provider } from './data/provider'
 import type { OpenRecord, StudioData, TaskDetail, Trace } from './types'
-import BatchDialog from './features/tasks/BatchDialog'
-import TaskLobby from './features/tasks/TaskLobby'
+import AutomationPage from './features/tasks/AutomationPage'
+import TaskLobby, { engineNames } from './features/tasks/TaskLobby'
 import Workspace from './features/workspace/Workspace'
 import PromptWorkshop from './features/prompts/PromptWorkshop'
 import SettingsPage from './features/settings/SettingsPage'
@@ -24,6 +24,7 @@ import Inspector, { type InspectorTab } from './features/inspector/Inspector'
 
 const pages = [
   { id: 'tasks', title: '任务大厅', icon: LayoutGrid },
+  { id: 'automation', title: '自动化任务', icon: Workflow },
   { id: 'workspace', title: '剧集工作台', icon: FolderKanban },
   { id: 'prompts', title: 'Prompt 工坊', icon: BookOpenText },
   { id: 'settings', title: '模型与默认参数', icon: SlidersHorizontal },
@@ -36,7 +37,7 @@ export default function App() {
   const [page, setPage] = useState<Page>('tasks')
   const [taskId, setTaskId] = useState('')
   const [folded, setFolded] = useState(false)
-  const [batch, setBatch] = useState(false)
+  const refreshDetail = useRef<() => void>(() => {})
   const [inspect, setInspect] = useState<{ id: string; tab: InspectorTab } | null>(null)
   const [notice, setNotice] = useState('')
   const [detail, setDetail] = useState<TaskDetail | null>(null)
@@ -53,7 +54,7 @@ export default function App() {
   }, [])
   const running = data?.tasks.some(t => t.status === 'running')
   useEffect(() => {
-    if (page !== 'tasks' || !running) return
+    if (page !== 'automation' && (page !== 'tasks' || !running)) return
     const timer = window.setInterval(() => { provider.listTasks().then(tasks =>
       setData(previous => previous && { ...previous, tasks })).catch(report) }, 4000)
     return () => clearInterval(timer)
@@ -82,9 +83,14 @@ export default function App() {
     function schedule() {
       if (!timer) timer = window.setTimeout(() => { timer = 0; void update() }, 1000)
     }
-    const unsubscribe = provider.subscribe(taskId, update, schedule)
-    return () => { active = false; unsubscribe(); clearTimeout(timer) }
+    refreshDetail.current = schedule
+    void update()
+    return () => { active = false; clearTimeout(timer) }
   }, [page, taskId, episode, revision])
+  useEffect(() => {
+    if (page !== 'workspace' || !taskId) return
+    return provider.subscribe(taskId, () => {}, () => refreshDetail.current())
+  }, [page, taskId])
   const recordId = inspect?.id
   const callState = detail?.records.find(r => r.id === recordId)?.status
   const liveDetail = callState === 'running' ? detail : null
@@ -139,9 +145,9 @@ export default function App() {
         <div className="top-actions">
           <span className="global-engines">
             <i />
-            {selectedTask?.scriptModel || '本地剧本'} <b>·</b> {selectedTask?.imageProvider !== 'gpt' ? 'Codex CLI' : 'GPT Image'}
+            {selectedTask?.scriptModel || '本地剧本'} <b>·</b> {engineNames[selectedTask?.imageProvider ?? 'codex']}
           </span>
-          <button className="btn primary new-batch" onClick={() => setBatch(true)}>
+          <button className="btn primary new-batch" onClick={() => navigate('automation')}>
             <Plus size={16} />
             新建批量任务
           </button>
@@ -178,9 +184,10 @@ export default function App() {
       </aside>
       <main className="main">
         {page === 'tasks' && <TaskLobby tasks={data.tasks} open={openTask} />}
+        {page === 'automation' && <AutomationPage data={data} refresh={refresh} open={openTask} />}
         {error && <p className="error" role="alert">{error} <button className="text-button" onClick={() => setError('')}>关闭</button></p>}
         {page === 'workspace' && (detail?.task.id === taskId
-          ? <Workspace key={taskId} detail={detail} selected={episode} setSelected={setEpisode} open={open} closeInspector={() => setInspect(null)} />
+          ? <Workspace key={taskId} detail={detail} selected={episode} setSelected={setEpisode} open={open} closeInspector={() => setInspect(null)} refresh={() => setRevision(v => v + 1)} />
           : <p className="empty">{taskId ? '正在读取制作归档…' : '新建批量任务后即可查看制作进度。'}</p>)}
         {page === 'prompts' && (
           <PromptWorkshop
@@ -196,7 +203,7 @@ export default function App() {
         )}
         {page === 'settings' && (
           <SettingsPage
-            value={data.settings}
+            files={data.templates} value={data.settings}
             onSave={async (value) => {
               try {
                 await provider.saveSettings(value)
@@ -207,24 +214,12 @@ export default function App() {
           />
         )}
       </main>
-      {batch && (
-        <BatchDialog
-          settings={data.settings}
-          onClose={() => setBatch(false)}
-          start={async (input) => {
-            const id = await provider.startTask(input)
-            await refresh()
-            setBatch(false)
-            openTask(id)
-            setNotice('批量任务已启动')
-          }}
-        />
-      )}
       {record && inspect && detail && (
         <Inspector
           detail={detail}
           record={record}
           versions={versions}
+          changed={() => setRevision(v => v + 1)}
           settings={data.settings}
           tab={inspect.tab}
           open={open}

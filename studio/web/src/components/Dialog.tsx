@@ -29,7 +29,7 @@ export function Dialog({
       <div className="dialog-body">
         <header className="dialog-head">
           <h2>{title}</h2>
-          <button className="icon-button" aria-label="关闭弹窗" onClick={onClose}>
+          <button type="button" className="icon-button" aria-label="关闭弹窗" onClick={onClose}>
             <X />
           </button>
         </header>

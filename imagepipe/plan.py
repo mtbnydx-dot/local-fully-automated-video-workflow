@@ -9,7 +9,8 @@ from videopipe.prompts import load_prompt
 from .models import CopyTask, ImageConfig, ImagePlan, ImageTask
 
 
-def compile_plan(package_dir: Path, config: ImageConfig, episode_ids: list[str] | None = None) -> ImagePlan:
+def compile_plan(package_dir: Path, config: ImageConfig, episode_ids: list[str] | None = None,
+                 *, prompt_overrides: dict[str, str] | None = None) -> ImagePlan:
     root = Path(package_dir).resolve()
     selected, catalogue, copies, style = _load_inputs(root, episode_ids)
     references, masters = _dependencies(selected, catalogue, config.continuity, config.api.max_reference_images)
@@ -21,7 +22,7 @@ def compile_plan(package_dir: Path, config: ImageConfig, episode_ids: list[str] 
         template, mode = _generation_kind(slot, masters, reference_ids)
         slot_style = slot.get("style_en", style).strip()
         prompt = load_prompt(
-            f"image/imagepipe_{template}.txt",
+            f"image/imagepipe_{template}.txt", overrides=prompt_overrides,
             style=slot_style,
             description=(_frame_description(slot, catalogue, slot_style)
                          if slot.get("purpose") == "first_frame" else _description(slot, slot_style)),

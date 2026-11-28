@@ -60,9 +60,10 @@ function NumberField({
 interface Props {
   settings: Settings
   update: (settings: Settings) => void
+  taskLevel?: boolean
   group: keyof Settings
 }
-export default function ModelFields({ settings, update, group }: Props) {
+export default function ModelFields({ settings, update, group, taskLevel }: Props) {
   function set<K extends keyof Settings>(name: K, patch: Partial<Settings[K]>) {
     update({ ...settings, [name]: { ...settings[name], ...patch } })
   }
@@ -95,7 +96,7 @@ export default function ModelFields({ settings, update, group }: Props) {
             value={script.max_tokens}
             change={(max_tokens) => set('script', { max_tokens })}
           />
-          <Field label="停止阶段">
+          {!taskLevel && <Field label="默认停止阶段">
             <select value={script.stop_after} onChange={(e) => set('script', { stop_after: e.target.value })}>
               {Object.entries({
                 '': '完整流程',
@@ -111,7 +112,7 @@ export default function ModelFields({ settings, update, group }: Props) {
                 </option>
               ))}
             </select>
-          </Field>
+          </Field>}
           <Choice
             label="全剧审读"
             value={script.long_review}

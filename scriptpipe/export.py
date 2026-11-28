@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from videopipe.inputs import load_config
+from videopipe.prompts import template_text
 from videopipe.models import PipelineConfig, ScriptConfig
 
 _PROMPT = Path(__file__).resolve().parent.parent / "prompt" / "script" / "scriptpipe_export_h3_i2va.txt"
@@ -174,7 +175,8 @@ def _season_bible(season: dict) -> str:
     return "\n".join(lines)
 
 
-def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path: Path | PipelineConfig) -> dict:
+def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path: Path | PipelineConfig,
+                  *, prompt_overrides: dict[str, str] | None = None) -> dict:
     """Write packages with explicit missing image bindings; return delivery counts.
 
     No placeholder image is fabricated. package.json matches ScriptPackage, but
@@ -182,7 +184,7 @@ def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    template = _PROMPT.read_text(encoding="utf-8")
+    template = template_text(_PROMPT, prompt_overrides)
     production = config_path if isinstance(config_path, PipelineConfig) else load_config(config_path)
     config = production.model_dump(mode="json")
     media = production.media

@@ -1,0 +1,91 @@
+"""Find independently started production CLIs by their recorded run or package path."""
+import os
+import signal
+from pathlib import Path
+import subprocess
+
+from .catalog import summary
+from .files import now, read, relative, write_json
+from .schema import Batch, settings
+
+
+def active_runs(tasks):
+    paths = {}
+    for task in tasks:
+        if task.script:
+            paths[task.script] = task.id
+        for path in [task.package, *task.images]:
+            paths[path] = task.id
+    result = {}
+    lines = subprocess.check_output(["ps", "-u", str(os.getuid()), "-o", "pid=,etimes=,args="], text=True)
+    for line in lines.splitlines():
+        if " -m scriptpipe " not in line and " -m imagepipe " not in line:
+            continue
+        pid, elapsed, _ = line.split(None, 2)
+        proc = Path("/proc") / pid
+        try:
+            args = (proc / "cmdline").read_bytes().decode().strip("\0").split("\0")
+            cwd = (proc / "cwd").readlink()
+        except FileNotFoundError:
+            continue
+        if "-m" not in args:
+            continue
+        mod = args.index("-m") + 1
+        module = args[mod]
+        if module == "scriptpipe" and "--output" in args:
+            path = args[args.index("--output") + 1]
+        elif module == "imagepipe" and args[mod+1] in ("run", "resume"):
+            path = args[args.index("--output") + 1] if "--output" in args else args[mod+2]
+        else:
+            continue
+        key = paths.get((cwd / path).resolve())
+        if key:
+            result[key] = dict(pid=int(pid), elapsedSeconds=int(elapsed), module=module, args=args[mod+1:], cwd=str(cwd))
+    return result
+
+
+def pause_external(task):
+    live = active_runs([task]).get(task.id)
+    if not live:
+        raise ValueError("该任务当前没有运行中的 CLI")
+    info = summary(task, live=live)
+    args = live["args"]
+    cwd = Path(live["cwd"])
+    run = task.script_state
+    reading = run.get("reading", {})
+    brief = run.get("brief", {})
+    chapters = reading.get("chapters") or [1, 1]
+    options = settings()
+    options.script.model = run.get("model") or options.script.model
+    options.script.reasoning_effort = run.get("planning_effort") or options.script.reasoning_effort
+    options.script.max_tokens = reading.get("max_tokens") or options.script.max_tokens
+    options.script.long_review = run.get("long_review", "off")
+    if "--concurrency" in args:
+        options.script.concurrency = int(args[args.index("--concurrency") + 1])
+    episodes = ""
+    if live["module"] == "imagepipe":
+        if "--episodes" in args:
+            episodes = args[args.index("--episodes") + 1]
+        elif args[0] == "resume":
+            chosen = read(cwd / args[1] / "batch.json", {}).get("episode_ids", [])
+            if chosen:
+                episodes = f"{chosen[0]}-{chosen[-1]}"
+    data = Batch(title=info["title"], sourceFile=info["sourceFile"] or info["relPath"],
+                 scope="chapters" if reading.get("chapters") else "book" if reading.get("whole_book_season") else "window",
+                 chapterFirst=chapters[0], chapterLast=chapters[1], seasonNumber=reading.get("whole_book_season") or 1,
+                 episodeCount=info["episodeCount"] or 1, episodeMinutes=(brief.get("target_episode_duration_seconds") or 60)/60,
+                 imageProvider="gpt" if info["imageProvider"] == "gpt" else "codex", settings=options,
+                 episodes=episodes)
+    task.store.mkdir(parents=True, exist_ok=True)
+    write_json(task.store / "batch.json", data.model_dump(exclude={"notes", "prompts", "sourceText"}) |
+               {"deliveryDir": str(task.package), "scriptRunDir": str(task.script) if task.script else None,
+                "notesPath": relative(task.store / "notes.md"),
+                **({"scriptArgs": args, "scriptCwd": str(cwd)} if live["module"] == "scriptpipe" else {})})
+    notes = (cwd / args[args.index("--notes")+1]).read_text() if "--notes" in args else ""
+    (task.store / "notes.md").write_text(notes, encoding="utf-8")
+    prompts = read(cwd / args[args.index("--prompt-overrides")+1]) if "--prompt-overrides" in args else {}
+    write_json(task.store / "prompts.json", prompts)
+    os.kill(live["pid"], signal.SIGTERM)
+    step = info["external"]["step"]
+    write_json(task.store / "job.json", {"status": "paused", "interrupted": True, "elapsedSeconds": live["elapsedSeconds"],
+               "currentStep": step, "completedStep": step-1, "startedAt": run.get("started_at") or now(), "targetStep": 11})

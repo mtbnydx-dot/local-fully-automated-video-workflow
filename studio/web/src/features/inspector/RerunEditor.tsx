@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { LoaderCircle, Play, X } from 'lucide-react'
 import type { CallKind, MediaRef, Params, RerunInput, Settings, TaskDetail, Trace } from '../../types'
+import PathCopy from '../../components/PathCopy'
 import { relatedNodes } from '../../data/selectors'
 import { Choice, Field } from '../settings/ModelFields'
 
 function attachments(record: Trace): MediaRef[] {
-  if (record.kind === 'gpt_image') return record.referencedImages
+  if (record.kind === 'gpt_image' || record.kind === 'qwen_image') return record.referencedImages
   if (record.kind !== 'codex_cli') return []
   const paths = record.toolArgs.referenced_image_paths as string[] | undefined
   const options = [...record.referenceSheets, ...record.referencedImages]
@@ -26,6 +27,7 @@ export default function RerunEditor({
   settings: Settings
   run: (input: RerunInput) => Promise<void>
 }) {
+  const defaultImage = record.kind === 'qwen_image' || record.kind === 'local'
   const ds = record.kind === 'deepseek_llm'
   const initial = ds
     ? record.systemTemplate
@@ -33,10 +35,10 @@ export default function RerunEditor({
       ? record.toolArgsPrompt
       : record.compiledPrompt!
   const [prompt, setPrompt] = useState(initial)
-  const [kind, setKind] = useState<CallKind>(record.kind === 'local' ? 'codex_cli' : record.kind)
-  const [model, setModel] = useState(record.kind === 'local' || record.model === 'Codex CLI' ? settings.codex.model : record.model)
+  const [kind, setKind] = useState<CallKind>(ds ? 'deepseek_llm' : record.kind === 'gpt_image' ? 'gpt_image' : 'codex_cli')
+  const [model, setModel] = useState(defaultImage || record.model === 'Codex CLI' ? settings.codex.model : record.model)
   const [params, setParams] = useState<Params>(
-    ds ? { reasoning_effort: settings.script.reasoning_effort, max_tokens: settings.script.max_tokens, ...record.params } : record.kind === 'local' ? { effort: settings.codex.effort } : record.params,
+    ds ? { reasoning_effort: settings.script.reasoning_effort, max_tokens: settings.script.max_tokens, ...record.params } : defaultImage ? { effort: settings.codex.effort } : record.params,
   )
   const [skill, setSkill] = useState(ds ? record.systemSkill : '')
   const [payload, setPayload] = useState(ds ? JSON.stringify(record.rerunPayload ?? record.userPayload, null, 2) : '')
@@ -104,6 +106,10 @@ export default function RerunEditor({
               options={['low', 'high', 'max']}
               change={(v) => setParams({ ...params, reasoning_effort: v })}
             />
+            <Field label="温度 temperature">
+              <input type="number" min={0} max={2} step="0.1" value={Number(params.temperature ?? 0.7)}
+                onChange={e => setParams({ ...params, temperature: Number(e.target.value) })} />
+            </Field>
             <Field label="最大输出 tokens">
               <input
                 type="number"
@@ -174,7 +180,7 @@ export default function RerunEditor({
           <div className="attachment-list">
             {inputs.map((m, i) => (
               <div key={m.path}>
-                <img src={m.url} alt={m.label} />
+                <img src={m.thumbUrl ?? m.url} alt={m.label} title={m.relPath} /><PathCopy path={m.relPath} />
                 <span>
                   {i + 1} · {m.label}
                 </span>

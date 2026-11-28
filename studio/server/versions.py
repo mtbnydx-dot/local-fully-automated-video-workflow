@@ -1,17 +1,15 @@
 import asyncio
-import sys
 import time
-from dataclasses import asdict
 from pathlib import Path
 
 from imagepipe.delivery import copy_asset
-from imagepipe.models import ImageTask
+from imagepipe.plan import compile_plan
 from scriptpipe.llm import DEFAULT_ENDPOINT, DEFAULT_KEY_NAME, GLMClient, load_key
-from .files import IMAGE_EXTENSIONS, ROOT, manifest, media, now, project_file, read, write_json
-from .jobs import image_config, launch, run_images
-from .records import CallIndex, SEP, script_path, script_record
+from .files import IMAGE_EXTENSIONS, ROOT, manifest, media, now, project_file, read, relative, write_json
+from .jobs import image_config, launch, single_image
+from .records import call_index, SEP, script_path, script_record
 from .schema import CodexOptions, Edit, ScriptOptions, Settings, settings
-from .scripts import apply_script, check_candidate
+from .scripts import apply_script, check_candidate, current_payload
 
 
 def freeze_original(index, node):
@@ -31,20 +29,21 @@ def freeze_original(index, node):
         target = script_path(index.task, node)
         if target and target.is_file():
             write_json(folder / "candidate.json", read(target))
+        elif original.get("responseJson"):
+            write_json(folder / "candidate.json", original["responseJson"])
     write_json(folder / "record.json", original)
 
 
-def start_revision(task, edit: Edit, kind):
-    index = CallIndex(task)
+def start_revision(task, edit: Edit, kind, index=None, launch_now=True):
+    index = index or call_index(task)
     source = index.rows[edit.recordId]
     node = source["nodeId"]
     script = kind == "script"
     if script != (edit.kind == "deepseek_llm") or (script and source["kind"] != "deepseek_llm") or (not script and node not in index.slots):
         raise ValueError("调用与所选节点类型不匹配")
-    options = settings()
+    batch = manifest(task.store / "batch.json")
+    options = Settings.model_validate(batch["settings"]) if batch else settings()
     if script:
-        if not script_path(task, node):
-            raise ValueError("这个历史节点没有可发布的阶段文件")
         options.script = ScriptOptions(**(options.script.model_dump() | edit.params | {"model": edit.model}))
     elif edit.kind == "codex_cli":
         options.codex = CodexOptions(**(options.codex.model_dump() | edit.params | {"model": edit.model}))
@@ -66,12 +65,13 @@ def start_revision(task, edit: Edit, kind):
         attachments.append(media(target, a.label, a.assetIds))
     key = "rev:" + stamp
     row = source | dict(id=key, kind=edit.kind, origin="revision", version=index.versions[node]+1, attempt=1, model=edit.model,
-                         startedAt=now(), status="running", error=None, params=edit.params, elapsedSeconds=0, files=[str(directory)])
+                         startedAt=now(), status="running" if launch_now else "pending", error=None, params=edit.params, elapsedSeconds=0, files=[str(directory)], relPath=relative(directory))
     write_json(directory / "edit.json", edit.model_dump() | {"attachments": attachments})
     write_json(directory / "settings.json", options.model_dump())
     write_json(directory / "record.json", row)
     (task.store / "updated").touch()
-    launch(directory, "revision", task.id, node, stamp)
+    if launch_now:
+        launch(directory, "revision", task.id, node, stamp)
     return key
 
 
@@ -86,6 +86,7 @@ def generate(task, directory):
             client = GLMClient(load_key(ROOT / ".env", "GLMKEY" if script.model.startswith("glm") else DEFAULT_KEY_NAME),
                                directory / "api", task.script_state.get("endpoint") or DEFAULT_ENDPOINT, script.model,
                                1, script.reasoning_effort, max_tokens=script.max_tokens)
+            client.prompt_overrides = manifest(task.store / "prompts.json")
             try:
                 system = edit["systemSkill"] + SEP + edit["prompt"] if edit["systemSkill"] else edit["prompt"]
                 return await client.complete(node, system, edit["userPayload"], temperature=edit["params"].get("temperature", 0.7))
@@ -112,19 +113,8 @@ def generate(task, directory):
         return
     provider = "codex" if edit["kind"] == "codex_cli" else "gpt"
     config = image_config(provider, options)
-    refs = edit["attachments"]
-    tasks = [ImageTask(f"input-{i}", "reference", "", [], ref["path"], 0) for i, ref in enumerate(refs)]
-    item = ImageTask(node, "edit" if refs else "text", edit["prompt"], [t.asset_id for t in tasks],
-                     str(directory / "output.png"), 0)
-    run = directory / "image"
-    write_json(run / "tasks.json", {"package_root": str(task.package), "tasks": [asdict(t) for t in [*tasks, item]],
-                                     "copies": [], "config": config.model_dump()})
-    try:
-        run_images([sys.executable, "-m", "imagepipe", "resume", str(run)], run, options.codex if provider == "codex" else None)
-    finally:
-        state = read(run / "state.json", {}).get("tasks", {}).get(node, {})
-        if state.get("error"):
-            raise RuntimeError(state["error"])
+    single_image(directory, task.package, node, edit["prompt"], [r["path"] for r in edit["attachments"]], config,
+                 options.codex if provider == "codex" else None)
 
 
 def publish_image(task, index, node, source, selected, delivery=None):
@@ -170,7 +160,7 @@ def publish_image(task, index, node, source, selected, delivery=None):
 
 
 def adopt(task, key):
-    index = CallIndex(task)
+    index = call_index(task)
     row = index.rows[key]
     node = row["nodeId"]
     if row["status"] not in ("retry", "success"):
@@ -201,3 +191,50 @@ def adopt(task, key):
     write_json(task.revisions / node / "active.json", active)
     (task.store / "updated").touch()
     return result
+
+
+def rerun_nodes(task, nodes):
+    index = call_index(task)
+    batch = manifest(task.store / "batch.json")
+    options = Settings.model_validate(batch["settings"]) if batch else settings()
+    created, errors, plans = [], {}, {}
+    for node in dict.fromkeys(nodes):
+        try:
+            record = index.rows[index.active[node]]
+            if node in index.slots and record["origin"] == "revision":
+                saved = read(index.sources[record["id"]][1] / "edit.json")
+                refs = []
+                for ref in saved["attachments"]:
+                    keys = [k for k in ref["assetIds"] if k in index.slots]
+                    refs.extend([media(task.package / index.slots[k]["path"], index.slot_title(index.slots[k]), [k]) for k in keys] or [ref])
+                edit = Edit.model_validate(saved | {"recordId": record["id"], "attachments": refs})
+                kind = "image"
+            elif node in index.slots:
+                provider = batch.get("imageProvider", "gpt" if record["kind"] == "gpt_image" else "codex")
+                if provider not in plans:
+                    plan = compile_plan(task.package, image_config(provider, options), prompt_overrides=manifest(task.store / "prompts.json"))
+                    plans[provider] = {t.asset_id: t for t in plan.tasks}
+                item = plans[provider][node]
+                inputs = [media(task.package / index.slots[k]["path"], index.slot_title(index.slots[k]), [k]) for k in item.reference_ids]
+                params = ({"effort": options.codex.effort} if provider == "codex" else
+                          {"size": f"{options.gpt.native_width}x{options.gpt.native_height}", "quality": options.gpt.quality, "complexity": options.gpt.complexity})
+                edit = Edit(recordId=record["id"], kind="codex_cli" if provider == "codex" else "gpt_image", model=getattr(options, provider).model,
+                            prompt=item.prompt, params=params, attachments=inputs)
+                kind = "image"
+            elif record["kind"] == "deepseek_llm":
+                full = index.full(record["id"])
+                edit = Edit(recordId=full["id"], kind=full["kind"], model=full["model"], prompt=full["systemTemplate"],
+                            systemSkill=full["systemSkill"], params=full["params"], userPayload=current_payload(task, node, full["userPayload"]))
+                kind = "script"
+            else:
+                raise ValueError("本地装配节点随上游产物更新")
+            key = start_revision(task, edit, kind, index, launch_now=False)
+            created.append((node, key))
+        except (ValueError, KeyError, FileNotFoundError) as exc:
+            errors[node] = str(exc)
+    if created:
+        stamp = str(time.time_ns())
+        folder = task.store / "downstream" / stamp
+        write_json(folder / "nodes.json", created)
+        launch(folder, "downstream", task.id, stamp)
+    return {"ids": [key for _, key in created], "errors": errors}

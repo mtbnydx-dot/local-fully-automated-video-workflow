@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Check, GitCompareArrows } from 'lucide-react'
+import PathCopy from '../../components/PathCopy'
 import { CodeBlock } from '../../components/CodeBlock'
 import { DiffView } from '../../components/DiffView'
 import { ImagePreview } from '../../components/Media'
@@ -49,13 +50,11 @@ function ReadableScript({ record, detail }: { record: DeepSeekCall; detail: Task
         ))}
       </div>
     )
-  if ('summary' in result)
-    return (
-      <div className="story-text">
-        <p>{String(result.summary)}</p>
-        <CodeBlock title="issues" value={result.issues} />
-      </div>
-    )
+  if ('summary' in result || Array.isArray(result.issues))
+    return <div className="story-text"><p>{String(result.summary ?? '')}</p>
+      {(Array.isArray(result.issues) ? result.issues : []).map((issue, i) => <section key={i}>
+        <b>{issue.severity} · {issue.code ?? issue.episode_id}</b><p>{issue.message ?? (typeof issue === 'string' ? issue : JSON.stringify(issue))}</p>
+        {issue.suggested_fix && <p>{issue.suggested_fix}</p>}</section>)}</div>
   return <CodeBlock title="response.content" value={result} />
 }
 
@@ -101,6 +100,7 @@ export default function ResultPanel({
           </button>
         )}
       </div>
+      {record.origin === 'revision' && record.status === 'pending' && <p className="notice">候选版本已排队，轮到此节点时开始生成。</p>}
       {record.status === 'running' && <p className="notice">正在调用模型，完成后自动显示产物。</p>}
       {compare && other ? (
         <>
@@ -173,13 +173,13 @@ export default function ResultPanel({
           <CodeBlock title="imagepipe accept" value={record.receipt} />
         </details>
       )}
-      {record.kind === 'gpt_image' && (
+      {(record.kind === 'gpt_image' || record.kind === 'qwen_image') && (
         <CodeBlock title="API 响应元数据" value={record.rawResponse ?? { request_id: record.requestId, usage: record.usage }} />
       )}
       {record.kind === 'local' &&
         Object.entries(record.contents).map(([name, value]) => (
           <details className="request-fold" key={name}>
-            <summary>{name}</summary>
+            <summary>{name}</summary><PathCopy path={record.relPaths?.find(p => p.endsWith('/' + name))} show />
             <CodeBlock title={name} value={value} />
           </details>
         ))}

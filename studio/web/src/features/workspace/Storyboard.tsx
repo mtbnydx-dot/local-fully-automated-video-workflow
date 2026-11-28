@@ -1,5 +1,6 @@
 import { RotateCw } from 'lucide-react'
 import { CodeBlock } from '../../components/CodeBlock'
+import PathCopy from '../../components/PathCopy'
 import { MediaGallery } from '../../components/Media'
 import { currentRecord } from '../../data/selectors'
 import { StoryText } from './ScriptPipeline'
@@ -28,15 +29,15 @@ export default function Storyboard({
         const refs = first ? detail.assets.filter(a => first.reference_asset_ids.includes(a.asset_id)) : []
         const record = first && currentRecord(detail, first.asset_id)
         return (
-          <article className="storyboard-row" key={shot.id}>
+          <article className="storyboard-row" key={shot.id} title={first?.relPath || episode.relPath}>
             <button className="story-frame" disabled={!record} onClick={() => record && open(record.id, 'result')}>
-              {first?.media.url ? <img src={first.media.url} alt={shot.id + ' 首帧'} loading="lazy" /> : '待生成首帧'}
+              {first?.media.url ? <img src={first.media.thumbUrl ?? first.media.url} alt={shot.id + ' 首帧'} loading="lazy" /> : '待生成首帧'}
             </button>
             <div className="storyboard-text">
               <header>
                 <strong className="mono">{shot.id}</strong>
                 <span className="tag">{shot.duration}s</span>
-                <small>{shot.scene_id}</small>
+                <small>{shot.scene_id}</small><PathCopy path={first?.relPath || episode.relPath} />
                 {record && <button className="btn small" onClick={() => open(record.id, 'edit')}>
                   <RotateCw />
                   重画
