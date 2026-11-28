@@ -12,7 +12,7 @@ from videopipe.inputs import load_config
 from videopipe.prompts import template_text
 from videopipe.models import PipelineConfig
 
-from .export import export_season
+from .export import episode_shot, export_season
 from .llm import DEFAULT_MAX_TOKENS, GLMClient, write_json
 from .reading import CONTEXT_TOKENS, prepare_source
 from .long_checks import check_long_plan, check_long_season, check_opening, check_scene, resolve_scene
@@ -72,14 +72,15 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
                    production_config: Path | None = None, notes_path: Path | None = None,
                    delivery: Path | None = None, stop_after: str | None = None,
                    review_reasoning_effort: str | None = None, long_review: str = "off",
-                   prompt_overrides: dict[str, str] | None = None) -> dict:
+                   prompt_overrides: dict[str, str] | None = None, temperature: float | None = None) -> dict:
+    client.temperature_override = temperature
     state_file = out / "run.json"
     previous = read_json(state_file) if state_file.exists() else {}
-    if previous:
+    if previous.get("brief"):
         old_brief = previous["brief"]
         if episode_count is None:
             episode_count = old_brief["episode_count"]
-        if episode_minutes is None and old_brief["target_episode_duration_seconds"] is not None:
+        if episode_minutes is None and old_brief.get("target_episode_duration_seconds") is not None:
             episode_minutes = old_brief["target_episode_duration_seconds"] / 60
     if episode_count is not None and episode_count < 1:
         raise ValueError("episode_count must be positive")
@@ -105,7 +106,7 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
     reading = {"chapters": list(chapters) if chapters else None, "whole_book_season": whole_book_season,
                "context_tokens": context_tokens, "max_tokens": getattr(client, "max_tokens", DEFAULT_MAX_TOKENS)}
     # A Studio resume keeps the original reading window while later calls use the edited output budget.
-    if prompt_overrides is not None and previous.get("reading"):
+    if previous.get("reading"):
         reading["max_tokens"] = previous["reading"]["max_tokens"]
     state = {"source": str(source_path.resolve()), "model": client.model,
              "endpoint": client.endpoint, "mode": "long_form", "brief": brief, "reading": reading,
@@ -113,11 +114,28 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
              "review_effort": review_reasoning_effort, "long_review": long_review,
              "delivery": str(delivery.resolve()), "status": "running",
              "started_at": datetime.now(timezone.utc).isoformat()}
-    if previous:
+    stage_season = next((p for p in (out / "season.json", delivery / "season.json") if p.is_file()), None)
+    saved_episodes = []
+    if stop_after in ("review", "exported") and stage_season:
+        for ep in read_json(stage_season)["episodes"]:
+            eid = ep["id"]
+            draft = out / "drafts" / (eid + ".json")
+            saved_episodes.append(draft if draft.is_file() else delivery / "episodes" / eid / "storyboard.json")
+    from_drafts = bool(saved_episodes) and all(p.is_file() for p in saved_episodes)
+    saved_plans = []
+    if stop_after == "drafts" and stage_season:
+        saved_plans = [out / "plans" / (p["id"] + ".json") for p in read_json(stage_season)["episodes"]]
+    from_plans = bool(saved_plans) and all(p.is_file() for p in saved_plans)
+    if previous and not (from_plans or from_drafts):
         legacy_scope_change = "reading" not in previous and (chapters or whole_book_season)
         if (previous.get("source") != state["source"] or previous.get("brief") != brief
                 or previous.get("reading", reading) != reading or legacy_scope_change):
             raise ValueError("Use a new output directory for a different source, prompt schema or duration plan")
+    if (from_plans or from_drafts) and previous:
+        for field in ("brief", "reading", "source"):
+            if field in previous:
+                state[field] = previous[field]
+    if previous:
         state["started_at"] = previous["started_at"]
     write_json(state_file, state)
     skill = template_text(ROOT / "skills/short-drama-writing/SKILL.md", prompt_overrides)
@@ -127,7 +145,7 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
         return f"{skill}\n\n# 当前阶段任务\n\n{template}"
 
     notes = notes_path.read_text(encoding="utf-8") if notes_path else ""
-    write_json(out / "creative_brief.json", brief)
+    write_json(out / "creative_brief.json", state["brief"])
 
     def pause(stage):
         if stop_after != stage:
@@ -168,25 +186,44 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
         write_json(input_path, payload)
         return review
 
-    try:
+    async def author():
         season_path = out / "season.json"
         scope_path = out / "reading/scope.json"
         if season_path.exists():
             paragraphs = read_json(out / "source.paragraphs.json")
             bounds = read_json(scope_path)["source_range"] if scope_path.exists() else [1, len(paragraphs)]
             if pause("reading"):
-                return state
+                return None
             season = read_json(season_path)
         else:
             planning_input = {"brief": {key: brief[key] for key in (
                 "episode_count", "target_episode_duration_seconds", "target_season_duration_seconds", "dialogue_language")},
                 "editor_notes": notes}
-            paragraphs, material = await prepare_source(
-                source_path, out, client, prompt, planning_input, chapters=chapters, whole_book_season=whole_book_season,
-                context_tokens=context_tokens, max_tokens=reading["max_tokens"])
+            handoff = out / "reading/season_input.json"
+            if handoff.is_file():
+                paragraphs = read_json(out / "source.paragraphs.json")
+                material = {"source_scope": read_json(scope_path)}
+                ranges = read_json(handoff)
+                if ranges:
+                    maps = []
+                    for first, last in ranges:
+                        path = out / "reading" / f"source_maps_{first}_{last}.json"
+                        if not path.is_file():
+                            path = out / "reading" / f"source_paragraphs_{first}_{last}.json"
+                        maps.append({"source_range": [first, last], "material_map": read_json(path)["material_map"]})
+                    material["source_maps"] = maps
+                else:
+                    first, last = material["source_scope"]["source_range"]
+                    material["source_paragraphs"] = paragraphs[first - 1:last]
+            else:
+                paragraphs, material = await prepare_source(
+                    source_path, out, client, prompt, planning_input, chapters=chapters, whole_book_season=whole_book_season,
+                    context_tokens=context_tokens, max_tokens=reading["max_tokens"])
+                if stop_after == "reading":
+                    write_json(handoff, [m["source_range"] for m in material.get("source_maps", [])])
             bounds = material["source_scope"]["source_range"]
             if pause("reading"):
-                return state
+                return None
             season = await client.complete("long_season", prompt("long_season_plan_zh"), {**planning_input, **material})
         plans = season["episodes"]
         prepare_episodes(plans, episode_count, brief["target_episode_duration_seconds"])
@@ -195,7 +232,7 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
         if not season_path.exists():
             write_json(season_path, season)
         if pause("season"):
-            return state
+            return None
 
         catalog = asset_catalog(season)
 
@@ -224,30 +261,42 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
 
         detailed_plans = await collect([plan_episode(plan) for plan in plans])
         if pause("openings"):
-            return state
+            return None
         if pause("plans"):
-            return state
+            return None
 
+        return await write_episodes(season, detailed_plans)
+
+    async def write_episodes(season, detailed_plans):
         async def write_scene(plan, scene_plan):
             resolved = None
+            destination = out / "scenes" / plan["id"] / (scene_plan["id"] + ".json")
+            legacy = "beats" in scene_plan and "events" not in scene_plan
+            if legacy and destination.is_file():
+                saved = read_json(destination)
+                if "event_refs" not in saved["shots"][0]:
+                    anchor = scene_plan.get("anchor_shot_number", 1) - scene_plan.get("first_shot_number", 1)
+                    return saved | {"shots": [episode_shot(s) for s in saved["shots"]],
+                                    "anchor_shot_id": saved["shots"][anchor]["id"]}
 
             def validate(candidate):
                 nonlocal resolved
                 try:
-                    resolved = resolve_scene(candidate, scene_plan, language=config.script.language)
+                    scene = scene_plan | {"events": candidate["events"]} if legacy else scene_plan
+                    resolved = resolve_scene(candidate, scene, language=config.script.language)
                 except (ValueError, KeyError, TypeError) as exc:
                     return [{"severity": "error", "code": "scene_event_reference",
                              "episode_id": plan["id"], "shot_id": "", "message": str(exc),
                              "suggested_fix": "Use the scene's event IDs once in order, its registered cast, and the P3 field format."}]
-                return check_scene(resolved, scene_plan, plan, season, config=config)
+                return check_scene(resolved, scene, plan, season, config=config)
 
             await checked(f"{plan['id']}_{scene_plan['id']}", "long_scene_write_zh", {
-                "episode_id": plan["id"], "scene": scene_plan, "assets": scene_assets(season, scene_plan),
+                "episode_id": plan["id"], "scene": scene_plan, "assets": scene_assets(season, scene_plan | {"events": scene_plan.get("events", [])}),
                 "brief": {key: brief[key] for key in ("width", "height", "dialogue_language",
                                                        "maximum_requested_duration_seconds",
                                                        "non_diegetic_music", "on_screen_text")},
                 "editor_notes": notes,
-            }, out / "scenes" / plan["id"] / f"{scene_plan['id']}.json", validate)
+            }, destination, validate)
             return resolved
 
         scenes = await collect([write_scene(plan, scene) for plan in detailed_plans for scene in plan["scenes"]])
@@ -259,42 +308,74 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
             write_json(out / "drafts" / f"{plan['id']}.json", episode)
             write_json(out / "assembled_plans" / f"{plan['id']}.json", plan)
             episodes.append(episode)
+        return season, episodes
+
+    try:
+        if from_drafts:
+            season, episodes = read_json(stage_season), [read_json(p) for p in saved_episodes]
+            for episode in episodes:
+                episode["shots"] = [episode_shot(s) for s in episode["shots"]]
+        elif from_plans:
+            season = read_json(stage_season)
+            detail = []
+            for outline, path in zip(season["episodes"], saved_plans):
+                plan = read_json(path)
+                opening = out / "openings" / path.name
+                if opening.is_file():
+                    plan = merge_opening(plan, read_json(opening), brief["opening_duration_range_seconds"])
+                plan.update({k: outline[k] for k in ("title", "start_state", "end_state")}, synopsis=outline["summary"])
+                detail.append(plan)
+            season, episodes = await write_episodes(season, detail)
+        else:
+            result = await author()
+            if result is None:
+                return state
+            season, episodes = result
+        plans = season["episodes"]
         checks = check_long_season(episodes, season, config=config)
         write_json(out / "checks" / "assembled.json", checks)
         if pause("drafts"):
             return state
 
-        local_reviews, season_review = [], {}
-        if long_review == "report":
-            async def review_episode(episode):
-                outline = next(plan for plan in plans if plan["id"] == episode["id"])
-                review = await reviewed(f"{episode['id']}_review_0", "long_episode_review_zh", {
-                    "episode_plan": outline, "episode": compact_episode(episode), "editor_notes": notes,
-                }, out / "reviews" / f"{episode['id']}_0.json")
-                return {"episode_id": episode["id"], "review": review,
-                        "issues": [{**issue, "episode_id": episode["id"]} for issue in review.get("issues", [])]}
+        quality_path = out / "quality.json"
+        if stop_after == "exported" and long_review == "report" and quality_path.is_file():
+            quality = read_json(quality_path)
+        else:
+            local_reviews, season_review = [], {}
+            if long_review == "report":
+                async def review_episode(episode):
+                    outline = next(plan for plan in plans if plan["id"] == episode["id"])
+                    review = await reviewed(f"{episode['id']}_review_0", "long_episode_review_zh", {
+                        "episode_plan": outline, "episode": compact_episode(episode), "editor_notes": notes,
+                    }, out / "reviews" / f"{episode['id']}_0.json")
+                    return {"episode_id": episode["id"], "review": review,
+                            "issues": [{**issue, "episode_id": episode["id"]} for issue in review.get("issues", [])]}
 
-            local_reviews = await collect([review_episode(episode) for episode in episodes])
-            season_review = await reviewed("season_review_0", "long_season_review_zh", {
-                "season_plan": {"title": season["title"], "logline": season.get("logline", ""), "episodes": plans},
-                "episodes": [story_evidence(episode) for episode in episodes], "editor_notes": notes,
-            }, out / "reviews" / "season_0.json")
-        write_json(out / "episode_reviews.json", local_reviews)
-        quality = {"status": "text_complete_images_pending", "structural_issues": checks,
-                   "llm_review": "skipped" if long_review == "off" else "reported",
-                   "episode_reviews": local_reviews, "model_review": season_review,
-                   "open_errors": [issue for issue in checks + season_review.get("issues", [])
-                                   + [issue for review in local_reviews for issue in review["issues"]]
-                                   if issue["severity"] == "error"],
-                   "scope": "Actual text/package checks only; no images, audio or video generated."}
-        write_json(out / "quality.json", quality)
+                local_reviews = await collect([review_episode(episode) for episode in episodes])
+                season_review = await reviewed("season_review_0", "long_season_review_zh", {
+                    "season_plan": {"title": season["title"], "logline": season.get("logline", ""), "episodes": plans},
+                    "episodes": [story_evidence(episode) for episode in episodes], "editor_notes": notes,
+                }, out / "reviews" / "season_0.json")
+            write_json(out / "episode_reviews.json", local_reviews)
+            quality = {"status": "text_complete_images_pending", "structural_issues": checks,
+                       "llm_review": "skipped" if long_review == "off" else "reported",
+                       "episode_reviews": local_reviews, "model_review": season_review,
+                       "open_errors": [issue for issue in checks + season_review.get("issues", [])
+                                       + [issue for review in local_reviews for issue in review["issues"]]
+                                       if issue["severity"] == "error"],
+                       "scope": "Actual text/package checks only; no images, audio or video generated."}
+            write_json(out / "quality.json", quality)
         if pause("review"):
+            if (delivery / "overview.json").is_file():
+                write_json(delivery / "quality.json", quality)
             return state
         summary = export_season(season, episodes, delivery, config, prompt_overrides=prompt_overrides)
         write_json(delivery / "quality.json", quality)
         if quality["open_errors"]:
             summary["status"] = "needs_text_revision_images_pending"
             write_json(delivery / "overview.json", summary)
+        if stop_after == "exported":
+            state["stage"] = "exported"
         state.update(status="needs_text_revision" if quality["open_errors"] else "text_ready",
                      finished_at=datetime.now(timezone.utc).isoformat(), summary=summary)
         write_json(state_file, state)

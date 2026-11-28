@@ -82,6 +82,7 @@ class GLMClient:
     def __init__(self, key: str, log_dir: Path, endpoint: str = DEFAULT_ENDPOINT,
                  model: str = DEFAULT_MODEL, concurrency: int = DEFAULT_CONCURRENCY,
                  reasoning_effort: str = "high", max_tokens: int = DEFAULT_MAX_TOKENS):
+        self.temperature_override = None
         self.prompt_overrides = None
         self.key = key
         self.log_dir = log_dir
@@ -132,7 +133,7 @@ class GLMClient:
                 await self._wait_for_quota()
                 stamp = f"{name}.{time.time_ns()}.attempt{attempt}"
                 request = {"model": self.model, "messages": messages,
-                           "max_tokens": max_tokens, "temperature": temperature,
+                           "max_tokens": max_tokens, "temperature": self.temperature_override if self.temperature_override is not None else temperature,
                            "thinking": {"type": "enabled"},
                            "reasoning_effort": reasoning_effort or self.reasoning_effort,
                            "stream": True, "stream_options": {"include_usage": True}}

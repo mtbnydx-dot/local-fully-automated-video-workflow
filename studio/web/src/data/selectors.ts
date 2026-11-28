@@ -1,4 +1,4 @@
-import type { DeepSeekCall, SceneDesignShot, Shot, StoryEvent, TaskDetail } from '../types'
+import type { DeepSeekCall, NativeShot, SceneDesignShot, Shot, StoryEvent, TaskDetail } from '../types'
 
 export const stages = {
   reading: '原著阅读',
@@ -68,4 +68,11 @@ export function formattedDate(date: string) {
     minute: '2-digit',
     hour12: false,
   }).format(new Date(date))
+}
+
+export function shotEvents(shot: NativeShot): StoryEvent[] {
+  return shot.story_events ?? [{ id: 'action', action_zh: shot.beat_zh ?? shot.action_start_zh ?? '' }, ...(shot.dialogue ?? [])]
+}
+export function shotStory(shot: NativeShot) {
+  return shotEvents(shot).map(e => e.action_zh ?? (e.speaker_id + ' · ' + e.text_zh)).join('\n')
 }

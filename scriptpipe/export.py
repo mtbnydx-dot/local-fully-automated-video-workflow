@@ -134,6 +134,16 @@ def _compile_prompt(shot: dict, season: dict, template: str, config: ScriptConfi
     ).strip()
 
 
+def episode_shot(shot):
+    if "story_events" in shot:
+        return shot
+    events = []
+    if action := shot.get("beat_zh") or shot.get("action_start_zh"):
+        events.append({"action_zh": action})
+    events.extend(shot.get("dialogue", []))
+    return {**shot, "story_events": [{"id": str(i), **event} for i, event in enumerate(events)]}
+
+
 def _episode_script(episode: dict, season: dict) -> str:
     names = {item["id"]: item["name"] for item in season["characters"]}
     lines = [f"# {episode['title']}", "", episode.get("synopsis", ""), "", "## 本集开始状态", "", _text(episode.get("start_state", "")), "", "## 分镜剧本", ""]

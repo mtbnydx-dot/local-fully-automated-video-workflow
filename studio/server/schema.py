@@ -1,10 +1,10 @@
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, model_validator
 
 from imagepipe.cli import _load_config
 from scriptpipe.llm import DEFAULT_CONCURRENCY, DEFAULT_MAX_TOKENS, DEFAULT_MODEL
-from .files import ROOT, STORE, read
+from .files import ROOT, STORE, manifest, read
 
 
 class ScriptOptions(BaseModel):
@@ -52,7 +52,65 @@ def settings():
         max_reference_images=gpt.api.max_reference_images))
 
 
-class Batch(BaseModel):
+StepNumber = Annotated[int, Field(ge=1, le=11)]
+STEP_DEFS = read(ROOT / "studio/steps.json")
+
+
+class StepOverride(BaseModel):
+    model: str | None = None
+    reasoning_effort: Literal["low", "high", "max"] | None = None
+    max_tokens: int | None = Field(None, gt=0)
+    temperature: float | None = Field(None, ge=0, le=2)
+    concurrency: int | None = Field(None, gt=0)
+    provider: Literal["codex", "gpt"] | None = None
+    effort: Literal["low", "medium", "high"] | None = None
+    jobs_per_worker: int | None = Field(None, ge=1, le=5)
+    max_active_jobs: int | None = Field(None, ge=1)
+    quality: Literal["auto", "low", "medium", "high", "xhigh", "max"] | None = None
+    complexity: Literal["low", "medium", "high"] | None = None
+    native_width: int | None = Field(None, gt=0)
+    native_height: int | None = Field(None, gt=0)
+    images_per_minute: int | None = Field(None, gt=0)
+    prompts: dict[str, str] = {}
+
+
+def step_prompts(task, step):
+    config = manifest(task.store / "batch.json").get("stepConfigs", {}).get(str(step), {})
+    return manifest(task.store / "prompts.json") | config.get("prompts", {})
+
+
+def step_settings(batch, step, base=None, default_provider="codex"):
+    edits = batch.get("stepConfigs", {}).get(str(step), {})
+    provider = edits.get("provider", batch.get("imageProvider", default_provider))
+    group = "script" if step <= 7 else provider
+    base = base or (Settings.model_validate(batch["settings"]) if batch else settings())
+    original = getattr(base, group)
+    patch = {k: v for k, v in edits.items() if k in type(original).model_fields}
+    return provider, base.model_copy(update={group: original.model_copy(update=patch)})
+
+
+class StepPlan(BaseModel):
+    stepConfigs: dict[StepNumber, StepOverride] = {}
+    pauseSteps: list[StepNumber] = []
+    skippedSteps: list[Literal[6, 8, 9, 10, 11]] = []
+
+    @model_validator(mode="after")
+    def resolve_steps(self):
+        for step, config in self.stepConfigs.items():
+            if config.prompts.keys() - set(STEP_DEFS[step-1]["templates"]):
+                raise ValueError(f"模板不属于 Step {step}")
+        skipped = set(self.skippedSteps)
+        first_image = min((s for s in skipped if s >= 8), default=12)
+        skipped.update(range(first_image, 12))
+        if self.skippedSteps != sorted(skipped):
+            self.skippedSteps = sorted(skipped)
+        pauses = sorted(set(self.pauseSteps) - skipped)
+        if self.pauseSteps != pauses:
+            self.pauseSteps = pauses
+        return self
+
+
+class Batch(StepPlan):
     title: str = Field(min_length=1)
     sourceFile: str = Field(min_length=1)
     sourceText: str | None = None
@@ -87,14 +145,15 @@ class Edit(BaseModel):
     attachments: list[Attachment] = []
 
 
-class TaskEdits(BaseModel):
+class TaskEdits(StepPlan):
     notes: str = ""
     settings: Settings
     prompts: dict[str, str] = {}
 
 
 class Resume(BaseModel):
-    stopAt: int = Field(ge=1, le=11)
+    stopAt: StepNumber | None = None
+    mode: Literal["next", "pause", "all"] = "pause"
 
 
 class ScriptTrial(BaseModel):

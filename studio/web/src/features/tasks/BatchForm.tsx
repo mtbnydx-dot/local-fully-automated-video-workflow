@@ -2,8 +2,7 @@ import { useState } from 'react'
 import { BookOpen, FolderOpen, Images, Play } from 'lucide-react'
 import ServerFiles, { textSuffixes } from '../../components/ServerFiles'
 import { request } from '../../data/httpProvider'
-import { StepOptions } from '../../components/Steps'
-import TaskPrompts from './TaskPrompts'
+import StepCards from './StepCards'
 import ModelFields, { Field } from '../settings/ModelFields'
 import type { BatchInput, ImageEngine, PromptTemplateFile, Settings } from '../../types'
 
@@ -16,10 +15,11 @@ export default function BatchForm({
   files: PromptTemplateFile[]
   start: (batch: BatchInput) => Promise<void>
 }) {
+  const stop = ['reading','season','openings','plans','drafts','review','exported'].indexOf(settings.script.stop_after) + 1
   const [input, setInput] = useState<BatchInput>({
     title: '',
     sourceFile: '', notes: '', prompts: {},
-    stopAt: ['reading','season','openings','plans','drafts','review','exported'].indexOf(settings.script.stop_after) + 1 || 11,
+    stepConfigs: {}, pauseSteps: stop ? [stop] : [], skippedSteps: settings.script.long_review === 'off' ? [6] : [],
     scope: 'window',
     chapterFirst: 1,
     chapterLast: 10,
@@ -79,7 +79,6 @@ export default function BatchForm({
               <textarea rows={4} value={input.notes} onChange={e => set('notes', e.target.value)} placeholder="人物、节奏、改写方向…" />
             </Field>
             <button type="button" className="text-button" onClick={() => setPicker('notes')}><FolderOpen size={15} /> 从服务器载入 Notes</button>
-            <Field label="自动执行终点" wide><select value={input.stopAt} onChange={e => set('stopAt', Number(e.target.value))}><StepOptions /></select></Field>
             <Field label="原著范围" wide>
               <select value={input.scope} onChange={(e) => set('scope', e.target.value as BatchInput['scope'])}>
                 <option value="window">默认单窗</option>
@@ -182,9 +181,8 @@ export default function BatchForm({
               />
             </details>
           </section>
-          <details className="form-section"><summary>任务级 Prompt · {Object.keys(input.prompts ?? {}).length} 项覆盖</summary>
-            <TaskPrompts files={files} overrides={input.prompts ?? {}} change={v => set('prompts', v)} />
-          </details>
+          <StepCards plan={input} update={patch => setInput(v => ({...v,...patch}))} settings={input.settings} provider={input.imageProvider}
+            files={files} prompts={input.prompts ?? {}} changePrompts={v => set('prompts',v)} />
           {error && (
             <p className="error" role="alert">
               {error}

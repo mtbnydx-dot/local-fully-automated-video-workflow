@@ -8,7 +8,7 @@ from scriptpipe.llm import DEFAULT_ENDPOINT, DEFAULT_KEY_NAME, GLMClient, load_k
 from .files import IMAGE_EXTENSIONS, ROOT, manifest, media, now, project_file, read, relative, write_json
 from .jobs import image_config, launch, single_image
 from .records import call_index, SEP, script_path, script_record
-from .schema import CodexOptions, Edit, ScriptOptions, Settings, settings
+from .schema import CodexOptions, Edit, ScriptOptions, Settings, step_prompts, step_settings
 from .scripts import apply_script, check_candidate, current_payload
 
 
@@ -42,7 +42,7 @@ def start_revision(task, edit: Edit, kind, index=None, launch_now=True):
     if script != (edit.kind == "deepseek_llm") or (script and source["kind"] != "deepseek_llm") or (not script and node not in index.slots):
         raise ValueError("调用与所选节点类型不匹配")
     batch = manifest(task.store / "batch.json")
-    options = Settings.model_validate(batch["settings"]) if batch else settings()
+    _, options = step_settings(batch, source["step"])
     if script:
         options.script = ScriptOptions(**(options.script.model_dump() | edit.params | {"model": edit.model}))
     elif edit.kind == "codex_cli":
@@ -86,7 +86,7 @@ def generate(task, directory):
             client = GLMClient(load_key(ROOT / ".env", "GLMKEY" if script.model.startswith("glm") else DEFAULT_KEY_NAME),
                                directory / "api", task.script_state.get("endpoint") or DEFAULT_ENDPOINT, script.model,
                                1, script.reasoning_effort, max_tokens=script.max_tokens)
-            client.prompt_overrides = manifest(task.store / "prompts.json")
+            client.prompt_overrides = step_prompts(task, row["step"])
             try:
                 system = edit["systemSkill"] + SEP + edit["prompt"] if edit["systemSkill"] else edit["prompt"]
                 return await client.complete(node, system, edit["userPayload"], temperature=edit["params"].get("temperature", 0.7))
@@ -196,7 +196,6 @@ def adopt(task, key):
 def rerun_nodes(task, nodes):
     index = call_index(task)
     batch = manifest(task.store / "batch.json")
-    options = Settings.model_validate(batch["settings"]) if batch else settings()
     created, errors, plans = [], {}, {}
     for node in dict.fromkeys(nodes):
         try:
@@ -210,11 +209,12 @@ def rerun_nodes(task, nodes):
                 edit = Edit.model_validate(saved | {"recordId": record["id"], "attachments": refs})
                 kind = "image"
             elif node in index.slots:
-                provider = batch.get("imageProvider", "gpt" if record["kind"] == "gpt_image" else "codex")
-                if provider not in plans:
-                    plan = compile_plan(task.package, image_config(provider, options), prompt_overrides=manifest(task.store / "prompts.json"))
-                    plans[provider] = {t.asset_id: t for t in plan.tasks}
-                item = plans[provider][node]
+                step = index.image_steps[node]
+                provider, options = step_settings(batch, step, default_provider="gpt" if record["kind"] == "gpt_image" else "codex")
+                if step not in plans:
+                    plan = compile_plan(task.package, image_config(provider, options), prompt_overrides=step_prompts(task, step))
+                    plans[step] = {t.asset_id: t for t in plan.tasks}
+                item = plans[step][node]
                 inputs = [media(task.package / index.slots[k]["path"], index.slot_title(index.slots[k]), [k]) for k in item.reference_ids]
                 params = ({"effort": options.codex.effort} if provider == "codex" else
                           {"size": f"{options.gpt.native_width}x{options.gpt.native_height}", "quality": options.gpt.quality, "complexity": options.gpt.complexity})

@@ -1,4 +1,8 @@
 import re
+import time
+from datetime import datetime
+from scriptpipe.batch import parse_episode_range
+from .files import manifest
 
 SCRIPT_STEPS = ("reading", "season", "openings", "plans", "drafts", "review", "exported")
 
@@ -70,14 +74,60 @@ def script_path(task, node):
     return None
 
 
+def archived_step(task):
+    if (task.package / "overview.json").is_file():
+        return 7
+    marker = task.script_state.get("stage")
+    if marker in SCRIPT_STEPS:
+        return SCRIPT_STEPS.index(marker) + 1
+    episodes = [p["id"] + ".json" for p in task.season.get("episodes", [])]
+    if episodes:
+        for step, directory in [(5, "drafts"), (4, "plans"), (3, "openings")]:
+            if all((task.work / directory / name).is_file() for name in episodes):
+                return step
+        return 2
+    return int((task.work / "reading/scope.json").is_file())
+
+
+def completed_steps(job, skipped):
+    return set(job.get("completedSteps", set(range(1, job.get("completedStep", 0) + 1)) - set(skipped)))
+
+
+def remaining_steps(job, plan):
+    finished = completed_steps(job, plan["skippedSteps"])
+    return [n for n in range(1, 12) if n not in finished and n not in plan["skippedSteps"]]
+
+
 def progress(task, index, ready, job):
     totals = [0] * 12
     done = [0] * 12
     count = len(task.season.get("episodes", []))
+    spans = {}
+    batch = manifest(task.store / "batch.json")
+    selected = None
+    if batch.get("episodes"):
+        episodes = set(parse_episode_range(batch["episodes"]))
+        selected = {aid for aid, slot in index.slots.items() if slot.get("episode_id") in episodes}
+        for eid in episodes:
+            local = manifest(task.package / "episodes" / eid / "image_slots.json")
+            selected.update(s["source_asset_id"] for s in local.get("slots", []) if "source_asset_id" in s)
+        stack = list(selected)
+        while stack:
+            for ref in index.dependencies.get(stack.pop(), []):
+                if ref in index.slots and ref not in selected:
+                    selected.add(ref)
+                    stack.append(ref)
     for node, key in index.active.items():
         row = index.rows[key]
         step = index.image_steps.get(node, row["step"])
+        if row["origin"] == "archive" and row.get("elapsedSeconds") and row.get("startedAt"):
+            start = datetime.fromisoformat(row["startedAt"]).timestamp()
+            end = start + row["elapsedSeconds"]
+            first, last = spans.get(step, (start, end))
+            spans[step] = min(start, first), max(end, last)
         if node in index.slots:
+            if selected is not None and node not in selected:
+                continue
             totals[step] += 1
             done[step] += node in ready
         elif row["origin"] != "reconstructed" or row["status"] != "pending":
@@ -86,21 +136,23 @@ def progress(task, index, ready, job):
     for step in (3, 4):
         totals[step] = max(count, totals[step])
     totals[5] = max(totals[5], index.expected_scenes + count)
-    completed = job.get("completedStep", 0)
+    skipped = batch.get("skippedSteps", [6] if batch.get("settings", {}).get("script", {}).get("long_review") == "off" else [])
+    finished = completed_steps(job, skipped)
     current = job.get("currentStep", 0)
-    if job.get("phase") == "scriptpipe" and job["status"] == "running":
-        current = next((i for i in range(completed + 1, min(7, job["targetStep"]) + 1)
-                        if not done[i] or done[i] < totals[i]), min(job["targetStep"], 7))
-    paused = current if job.get("interrupted") else completed
     result = []
     for i in range(1, 12):
-        if job.get("status") == "paused" and i == paused:
-            status = "paused"
-        elif job.get("status") == "running" and i == current:
-            status = "running"
-        elif i <= completed or (done[i] and done[i] == totals[i]):
+        if i in skipped:
+            status = "skipped"
+        elif i == current and job.get("status") in ("paused", "running", "failed"):
+            status = job["status"]
+        elif i in finished or (not job and done[i] and done[i] == totals[i]):
             status = "done"
         else:
             status = "partial" if done[i] else "pending"
-        result.append({"number": i, "done": done[i], "total": totals[i], "status": status})
+        seconds = job.get("stepSeconds", {}).get(str(i))
+        if seconds is None and i in spans and i != current:
+            seconds = round(spans[i][1] - spans[i][0], 2)
+        if i == current and job.get("status") == "running" and job.get("stepStarted"):
+            seconds = (seconds or 0) + time.time() - job["stepStarted"]
+        result.append({"number": i, "done": done[i], "total": totals[i], "status": status, "elapsedSeconds": seconds})
     return result

@@ -31,12 +31,13 @@ def main() -> None:
     parser.add_argument("--context-tokens", type=int, default=CONTEXT_TOKENS,
                         help="Model context window used to budget reading and planning inputs")
     parser.add_argument("--delivery", type=Path, help="Long-form handoff directory, e.g. /data/season")
-    parser.add_argument("--stop-after", choices=("reading", "season", "openings", "plans", "drafts", "review"), help="Save the selected long-form stage and exit")
+    parser.add_argument("--stop-after", choices=("reading", "season", "openings", "plans", "drafts", "review", "exported"), help="Save the selected long-form stage and exit")
     parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY,
                         help=f"Maximum simultaneous model requests (default: {DEFAULT_CONCURRENCY})")
     parser.add_argument("--reasoning-effort", choices=("low", "high", "max"), default="high")
     parser.add_argument("--review-reasoning-effort", choices=("low", "high", "max"),
                         help="Defaults to --reasoning-effort")
+    parser.add_argument("--temperature", type=float, help="Override the sampling temperature for the selected stage")
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS,
                         help=f"Per-call budget shared by thinking and final output (default: {DEFAULT_MAX_TOKENS})")
     parser.add_argument("--production-config", type=Path)
@@ -59,7 +60,7 @@ def main() -> None:
                 chapters=args.chapters, whole_book_season=args.whole_book, context_tokens=args.context_tokens,
                 production_config=args.production_config, notes_path=args.notes, delivery=args.delivery,
                 stop_after=args.stop_after, review_reasoning_effort=args.review_reasoning_effort,
-                long_review=args.long_review, prompt_overrides=overrides,
+                long_review=args.long_review, prompt_overrides=overrides, temperature=args.temperature,
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
         finally:

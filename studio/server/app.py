@@ -12,8 +12,9 @@ from .artifacts import detail
 from .catalog import discover, summary
 from .files import IMAGE_EXTENSIONS, TEXT_EXTENSIONS, ROOT, STORE, browse, project_file, relative, save_template, templates, thumbnail, write_json
 from .jobs import image_config, resume, save_edits, start_batch, stop, task_edits
-from .live import active_runs
+from .live import active_runs, take_over
 from .records import call_index
+from .rewrites import router as rewrite_router
 from .schema import Batch, Edit, Resume, Settings, TaskEdits, settings
 from .trials import codex_status, image_trial, last_trial, script_trial
 from .scripts import current_payload
@@ -21,6 +22,7 @@ from .versions import adopt, rerun_nodes, start_revision
 
 app = FastAPI(title="DramaFlow Studio")
 app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=3)
+app.include_router(rewrite_router)
 app.get("/api/dry-run/last")(last_trial)
 app.post("/api/dry-run/script")(script_trial)
 app.post("/api/dry-run/image")(image_trial)
@@ -139,13 +141,18 @@ def options(key: str):
 
 @app.put("/api/tasks/{key}/options")
 def edit_options(key: str, data: TaskEdits):
-    save_edits(task_for(key), data)
-    return {"saved": True}
+    return {"saved": True, "status": save_edits(task_for(key), data)}
 
 
 @app.post("/api/tasks/{key}/resume", status_code=202)
 def continue_task(key: str, data: Resume):
-    resume(task_for(key), data.stopAt)
+    resume(task_for(key), data.mode, data.stopAt)
+    return {"id": key}
+
+
+@app.post("/api/tasks/{key}/takeover")
+def takeover_task(key: str):
+    take_over(task_for(key))
     return {"id": key}
 
 

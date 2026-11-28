@@ -9,10 +9,11 @@ import type { EpisodeArtifact, OpenRecord, TaskDetail } from '../../types'
 export default function Storyboard({
   detail,
   episode,
-  open,
+  open, rewrite,
 }: {
   detail: TaskDetail
   episode: EpisodeArtifact
+  rewrite: (shot?: string) => void
   open: OpenRecord
 }) {
   return (
@@ -22,6 +23,7 @@ export default function Storyboard({
         <small>
           {episode.shotCount} 镜 · {episode.duration}s
         </small>
+        <button className="btn small" onClick={() => rewrite()}>审核改写本集</button>
       </header>
       {episode.shots.map((shot) => {
         const pkg = episode.packageShots.find(p => p.id === shot.id)
@@ -38,6 +40,7 @@ export default function Storyboard({
                 <strong className="mono">{shot.id}</strong>
                 <span className="tag">{shot.duration}s</span>
                 <small>{shot.scene_id}</small><PathCopy path={first?.relPath || episode.relPath} />
+                <button className="text-button" onClick={() => rewrite(shot.id)}>改写此镜</button>
                 {record && <button className="btn small" onClick={() => open(record.id, 'edit')}>
                   <RotateCw />
                   重画

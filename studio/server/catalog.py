@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .steps import progress
+from .steps import SCRIPT_STEPS, archived_step, progress
 from .files import ROOT, STORE, iso, manifest, media, relative
 
 
@@ -92,13 +92,18 @@ def discover():
                 export = recorded_path(destination)
                 if export.is_dir() and export != row.package and export not in row.exports:
                     row.exports.append(export)
-    known = set(by_package) | {p for row in result.values() for p in row.exports}
+    rewrites = [(path.parents[2].name, ROOT / manifest(path)["output"])
+                for path in STORE.glob("*/rewrites/*/job.json") if manifest(path)["status"] == "complete"]
+    known = set(by_package) | {p for row in result.values() for p in row.exports} | {p for _, p in rewrites}
     for base in ("projects", "materials", "deliveries"):
         for file in sorted((ROOT / base).glob("*/overview.json")):
             package = file.parent
             if package not in known and (package / "season.json").is_file() and package.name not in result:
                 result[package.name] = Task(package.name, package)
                 known.add(package)
+    for owner, output in rewrites:
+        if owner in result and output.is_dir() and output not in result[owner].exports:
+            result[owner].exports.append(output)
     return result
 
 
@@ -113,15 +118,7 @@ def summary(task, index=None, live=None):
     frames = [s for s in slots if s.get("purpose") == "first_frame"]
     ready = {s["asset_id"] for s in slots if (task.package / s["path"]).is_file()}
     source = batch.get("sourceFile") or run.get("source", "")
-    stage = "reading"
-    if season:
-        stage = "season"
-    if task.script:
-        for name in ("openings", "plans", "drafts", "reviews"):
-            if (task.script / name).is_dir():
-                stage = "review" if name == "reviews" else name
-    if head:
-        stage = "exported"
+    stage = SCRIPT_STEPS[max(archived_step(task), 1) - 1]
     image = task.images[-1] if task.images else None
     provider = manifest(image / "tasks.json")["config"].get("provider", "qwen") if image else batch.get("imageProvider", "codex")
     status = job.get("status") or ("failed" if run.get("status") == "failed" else
@@ -145,7 +142,7 @@ def summary(task, index=None, live=None):
         live = None
     if index or job or live:
         from .records import call_index
-        steps = progress(task, index or call_index(task), ready, job or ({"status": "running", "currentStep": live["step"]} if live else {}))
+        steps = progress(task, index or call_index(task), ready, job or ({"status": "running", "currentStep": live["step"], "completedStep": live["step"] - 1} if live else {}))
     if live and not job:
         status = "running"
     return dict(steps=steps, external=live, id=task.id, title=batch.get("title") or season.get("title") or head.get("title") or task.id,

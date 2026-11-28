@@ -60,10 +60,11 @@ function NumberField({
 interface Props {
   settings: Settings
   update: (settings: Settings) => void
+  stepLevel?: boolean
   taskLevel?: boolean
   group: keyof Settings
 }
-export default function ModelFields({ settings, update, group, taskLevel }: Props) {
+export default function ModelFields({ settings, update, group, taskLevel, stepLevel }: Props) {
   function set<K extends keyof Settings>(name: K, patch: Partial<Settings[K]>) {
     update({ ...settings, [name]: { ...settings[name], ...patch } })
   }
@@ -113,12 +114,12 @@ export default function ModelFields({ settings, update, group, taskLevel }: Prop
               ))}
             </select>
           </Field>}
-          <Choice
+          {!taskLevel && <Choice
             label="全剧审读"
             value={script.long_review}
             options={['off', 'report']}
             change={(long_review) => set('script', { long_review })}
-          />
+          />}
         </>
       )}
       {group === 'codex' && (
@@ -140,7 +141,7 @@ export default function ModelFields({ settings, update, group, taskLevel }: Prop
             value={codex.max_active_jobs}
             change={(max_active_jobs) => set('codex', { max_active_jobs })}
           />
-          <Field label="场景连续性">
+          {!stepLevel && <Field label="场景连续性">
             <span className="checkbox-line">
               <input
                 type="checkbox"
@@ -149,7 +150,7 @@ export default function ModelFields({ settings, update, group, taskLevel }: Prop
               />{' '}
               自动场景锚帧
             </span>
-          </Field>
+          </Field>}
         </>
       )}
       {group === 'gpt' && (
@@ -181,12 +182,12 @@ export default function ModelFields({ settings, update, group, taskLevel }: Prop
             value={gpt.images_per_minute}
             change={(images_per_minute) => set('gpt', { images_per_minute })}
           />
-          <NumberField
+          {!stepLevel && <NumberField
             label="最大参考图数"
             value={gpt.max_reference_images}
             max={16}
             change={(max_reference_images) => set('gpt', { max_reference_images })}
-          />
+          />}
         </>
       )}
     </div>

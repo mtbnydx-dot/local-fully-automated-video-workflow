@@ -10,9 +10,10 @@ from .models import CopyTask, ImageConfig, ImagePlan, ImageTask
 
 
 def compile_plan(package_dir: Path, config: ImageConfig, episode_ids: list[str] | None = None,
-                 *, prompt_overrides: dict[str, str] | None = None) -> ImagePlan:
+                 *, prompt_overrides: dict[str, str] | None = None, extra_assets: list[str] | None = None) -> ImagePlan:
     root = Path(package_dir).resolve()
     selected, catalogue, copies, style = _load_inputs(root, episode_ids)
+    selected.extend(asset for asset in extra_assets or [] if asset not in selected)
     references, masters = _dependencies(selected, catalogue, config.continuity, config.api.max_reference_images)
     canonical_indices = {asset_id: index for index, asset_id in enumerate(catalogue)}
     tasks = []

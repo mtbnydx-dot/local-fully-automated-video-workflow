@@ -5,9 +5,15 @@ export type Params = Record<string, string | number | boolean>
 export type Progress = { done: number; total: number }
 export interface StepProgress extends Progress {
   number: number
-  status: 'done' | 'running' | 'paused' | 'partial' | 'pending'
+  elapsedSeconds?: number | null
+  status: 'done' | 'running' | 'paused' | 'partial' | 'pending' | 'skipped' | 'failed'
 }
-export interface TaskOptions { notes: string; settings: Settings; prompts: Record<string, string> }
+export type StepOverride = Partial<Pick<Settings['script'], 'model' | 'reasoning_effort' | 'max_tokens' | 'concurrency'> &
+  Pick<Settings['codex'], 'effort' | 'jobs_per_worker' | 'max_active_jobs'> &
+  Pick<Settings['gpt'], 'quality' | 'complexity' | 'native_width' | 'native_height' | 'images_per_minute'>> &
+  { temperature?: number; provider?: ImageEngine; prompts?: Record<string, string> }
+export interface StepPlan { stepConfigs?: Record<number, StepOverride>; pauseSteps?: number[]; skippedSteps?: number[] }
+export interface TaskOptions extends StepPlan { notes: string; settings: Settings; prompts: Record<string, string> }
 export interface Settings {
   script: {
     model: string
@@ -34,7 +40,7 @@ export interface Settings {
     max_reference_images: number
   }
 }
-export interface BatchInput {
+export interface BatchInput extends StepPlan {
   title: string
   sourceFile: string
   stopAt?: number
@@ -60,7 +66,7 @@ export interface DramaTask {
   imageProvider: ImageEngine | 'qwen'
   relPath?: string
   steps?: StepProgress[]
-  job?: { currentStep?: number; completedStep?: number; targetStep?: number; elapsedSeconds?: number; segmentStarted?: number; interrupted?: boolean }
+  job?: { completedSteps?: number[]; currentStep?: number; completedStep?: number; targetStep?: number; elapsedSeconds?: number; segmentStarted?: number; interrupted?: boolean }
   external?: { pid: number; step: number; elapsedSeconds: number }
   sharedAssetProgress: Progress
   firstFrameProgress: Progress
@@ -305,3 +311,9 @@ export interface RerunInput {
   attachments: MediaRef[]
 }
 export type OpenRecord = (id: string, tab?: 'request' | 'result' | 'edit') => void
+
+export interface NativeShot {
+  id: string; scene_id: string; first_frame_prompt_en: string; visual_en: string
+  story_events?: StoryEvent[]; dialogue?: StoryEvent[]; beat_zh?: string; action_start_zh?: string
+}
+export interface RewriteShot { id: string; scene: string; raw: NativeShot; h3: string; frame: MediaRef }

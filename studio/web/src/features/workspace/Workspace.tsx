@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowUpRight, Columns3, Film, Layers3, ListTree, Play, ScrollText } from 'lucide-react'
 import type { OpenRecord, TaskDetail } from '../../types'
 import { StepStrip, stepNames } from '../../components/Steps'
@@ -11,11 +11,16 @@ import ScriptPipeline from './ScriptPipeline'
 import SeasonOverview from './SeasonOverview'
 import Storyboard from './Storyboard'
 import Timeline from './Timeline'
+import EpisodeRewrite from './EpisodeRewrite'
 
-export default function Workspace({ detail, open, closeInspector, selected, setSelected, refresh }: {
-  selected: string; setSelected: (id: string) => void; detail: TaskDetail; open: OpenRecord; closeInspector: () => void; refresh: () => void
+export default function Workspace({ initialStep, detail, open, closeInspector, selected, setSelected, refresh }: {
+  initialStep?: number; selected: string; setSelected: (id: string) => void; detail: TaskDetail; open: OpenRecord; closeInspector: () => void; refresh: () => void
 }) {
-  const [choice, setChoice] = useState<number>()
+  const [choice, setChoice] = useState<number | undefined>(initialStep)
+  const [rewriteTarget, setRewriteTarget] = useState<string>()
+  useEffect(() => {
+    if (initialStep && [3,4,5,10,11].includes(initialStep) && detail.episodes[0]) setSelected(detail.episodes[0].id)
+  }, [initialStep])
   const [tab, setTab] = useState('stage')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -25,7 +30,11 @@ export default function Workspace({ detail, open, closeInspector, selected, setS
   const available = active.filter(r => r.episodeId === ep?.id && (r.status === 'success' || r.status === 'retry')).map(r => r.step ?? 0)
   const step = choice ?? (ep ? [3,4,5,6,7,10,11].find(n => available.includes(n)) ?? 2 : detail.season ? 2 : 1)
   const rows = active.filter(r => r.step === step && (step < 3 || (ep ? r.episodeId === ep.id : !r.episodeId || (step !== 6 && step !== 7))))
+  function startRewrite(target?: string) {
+    closeInspector(); setRewriteTarget(target); setTab('rewrite')
+  }
   function selectEpisode(id: string) {
+    setRewriteTarget(undefined)
     closeInspector()
     setSelected(id)
     setChoice(undefined)
@@ -39,7 +48,7 @@ export default function Workspace({ detail, open, closeInspector, selected, setS
   }
   async function next() {
     setBusy(true)
-    try { await request(taskPath(task.id) + '/resume', 'POST', { stopAt: (task.job?.completedStep ?? 0) + 1 }); refresh() }
+    try { await request(taskPath(task.id) + '/resume', 'POST', { mode: 'next' }); refresh() }
     catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
   }
@@ -56,12 +65,14 @@ export default function Workspace({ detail, open, closeInspector, selected, setS
     <div className="tabs workspace-tabs">
       <button className={tab === 'stage' ? 'active' : ''} onClick={() => setTab('stage')}><ScrollText size={16} />Step {step} · {stepNames[step - 1]}</button>
       {ep && <button className={tab === 'board' ? 'active' : ''} onClick={() => setTab('board')}><Columns3 size={16} />分镜图文对照</button>}
+      {ep && <button className={tab === 'rewrite' ? 'active' : ''} onClick={() => startRewrite()}>单集审核改写</button>}
       <button className={tab === 'calls' ? 'active' : ''} onClick={() => setTab('calls')}><ListTree size={16} />调用时间线</button>
     </div>
     {(task.error || error) && <p className="error">{error || task.error}</p>}
     {detail.selectedEpisode !== selected ? <p className="empty">正在读取所选范围…</p> :
       tab === 'calls' ? <Timeline key={selected} detail={detail} episode={ep?.id} open={open} /> :
-      tab === 'board' && ep ? <Storyboard detail={detail} episode={ep} open={open} /> :
+      tab === 'board' && ep ? <Storyboard detail={detail} episode={ep} open={open} rewrite={startRewrite} /> :
+      tab === 'rewrite' && ep ? <EpisodeRewrite key={task.id + ep.id} taskId={task.id} ep={ep.id} target={rewriteTarget} /> :
       step >= 8 ? <ImageAssets key={selected + step} detail={detail} episode={ep?.id} step={step} open={open} /> :
       <>
         {rows.length > 0 && <section className="panel stage-rows" aria-label="阶段产物">{rows.map(r => <div key={r.id} title={r.relPath}>

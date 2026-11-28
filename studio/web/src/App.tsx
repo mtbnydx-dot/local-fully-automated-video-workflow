@@ -42,6 +42,7 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [episode, setEpisode] = useState('season')
+  const [initialStep, setInitialStep] = useState<number>()
   const [versions, setVersions] = useState<Trace[]>([])
   const [revision, setRevision] = useState(0)
   const refresh = async () => setData(await provider.load())
@@ -113,7 +114,8 @@ export default function App() {
     setInspect(null)
     window.scrollTo(0, 0)
   }
-  function openTask(id: string) {
+  function openTask(id: string, step?: number) {
+    setInitialStep(step)
     setDetail(null)
     setEpisode('season')
     setTaskId(id)
@@ -187,7 +189,7 @@ export default function App() {
         {page === 'automation' && <AutomationPage data={data} refresh={refresh} open={openTask} />}
         {error && <p className="error" role="alert">{error} <button className="text-button" onClick={() => setError('')}>关闭</button></p>}
         {page === 'workspace' && (detail?.task.id === taskId
-          ? <Workspace key={taskId} detail={detail} selected={episode} setSelected={setEpisode} open={open} closeInspector={() => setInspect(null)} refresh={() => setRevision(v => v + 1)} />
+          ? <Workspace initialStep={initialStep} key={taskId} detail={detail} selected={episode} setSelected={setEpisode} open={open} closeInspector={() => setInspect(null)} refresh={() => setRevision(v => v + 1)} />
           : <p className="empty">{taskId ? '正在读取制作归档…' : '新建批量任务后即可查看制作进度。'}</p>)}
         {page === 'prompts' && (
           <PromptWorkshop

@@ -14,8 +14,8 @@ from imagepipe.models import ImageConfig, ImageTask
 from imagepipe.plan import compile_plan
 from scriptpipe.batch import parse_episode_range
 from .files import ROOT, STORE, TEXT_EXTENSIONS, manifest, now, project_file, read, relative, template_paths, text_file, write_json
-from .schema import Batch, TaskEdits
-from .steps import SCRIPT_STEPS, image_step
+from .schema import Batch, TaskEdits, step_settings, step_prompts
+from .steps import SCRIPT_STEPS, archived_step, completed_steps, remaining_steps, image_step
 
 
 def launch(directory, *args):
@@ -42,14 +42,19 @@ def start_batch(batch: Batch):
         directory.mkdir(parents=True)
         source = directory / (Path(batch.sourceFile).stem + ".txt")
         source.write_text(batch.sourceText, encoding="utf-8")
-    stop = batch.settings.script.stop_after
-    target = batch.stopAt or (SCRIPT_STEPS.index(stop) + 1 if stop else 11)
-    write_json(directory / "batch.json", batch.model_dump(exclude={"sourceText", "prompts", "notes"}) | {
-        "sourceFile": relative(source), "stopAt": target, "notesPath": relative(directory / "notes.md"),
-        "promptsPath": relative(directory / "prompts.json")})
+    plan = plan_fields(batch)
+    if "pauseSteps" not in batch.model_fields_set:
+        stop = batch.settings.script.stop_after
+        plan["pauseSteps"] = [batch.stopAt] if batch.stopAt else ([SCRIPT_STEPS.index(stop) + 1] if stop else [])
+    if "skippedSteps" not in batch.model_fields_set and batch.settings.script.long_review == "off":
+        plan["skippedSteps"] = [6]
+    saved = batch.model_dump(exclude={"sourceText", "prompts", "notes", "stopAt"}) | plan | {
+        "sourceFile": relative(source), "notesPath": relative(directory / "notes.md"),
+        "promptsPath": relative(directory / "prompts.json")}
+    write_json(directory / "batch.json", saved)
     (directory / "notes.md").write_text(batch.notes, encoding="utf-8")
     write_json(directory / "prompts.json", batch.prompts)
-    start_segment(directory, target, {"completedStep": 0, "startedAt": now(), "elapsedSeconds": 0})
+    resume_segment(directory, saved, {"completedSteps": [], "completedStep": 0, "startedAt": now(), "elapsedSeconds": 0}, "pause")
     return key
 
 
@@ -60,41 +65,84 @@ def validate_edits(data, provider):
     image_config(provider, data.settings)
 
 
+def plan_fields(data):
+    configs = {str(step): config.model_dump(exclude_defaults=True, exclude_none=True)
+               for step, config in data.stepConfigs.items()}
+    return {"stepConfigs": {k: v for k, v in configs.items() if v},
+            "pauseSteps": data.pauseSteps, "skippedSteps": data.skippedSteps}
+
+
+def saved_plan(batch):
+    return {"stepConfigs": batch.get("stepConfigs", {}),
+            "pauseSteps": batch.get("pauseSteps", [batch["stopAt"]] if batch.get("stopAt") else []),
+            "skippedSteps": batch.get("skippedSteps", [6] if batch["settings"]["script"]["long_review"] == "off" else [])}
+
+
 def task_edits(task):
     batch = read(task.store / "batch.json")
     if not batch:
         raise ValueError("请选择自动化任务")
     return dict(notes=text_file(task.store / "notes.md"), prompts=manifest(task.store / "prompts.json"),
-                settings=batch["settings"])
+                settings=batch["settings"], **saved_plan(batch))
+
+
+def saved_job(task):
+    job = read(task.store / "job.json", {})
+    if job and "completedStep" not in job:
+        job["completedStep"] = 11 if job["status"] == "complete" else archived_step(task)
+    return job
 
 
 def save_edits(task, data: TaskEdits):
     batch = read(task.store / "batch.json")
-    if not batch:
-        raise ValueError("请选择自动化任务")
+    job = saved_job(task)
+    if not batch or job["status"] == "running":
+        raise ValueError("请先停靠任务再保存设置")
     validate_edits(data, batch["imageProvider"])
+    old = saved_plan(batch)
+    finished = completed_steps(job, old["skippedSteps"])
+    plan = old | {k: v for k, v in plan_fields(data).items() if k in data.model_fields_set}
+    updated = batch | plan | {"settings": data.settings.model_dump(), "notesPath": relative(task.store / "notes.md")}
     write_json(task.store / "prompts.json", data.prompts)
     (task.store / "notes.md").write_text(data.notes, encoding="utf-8")
-    write_json(task.store / "batch.json", batch | {"settings": data.settings.model_dump(), "notesPath": relative(task.store / "notes.md")})
+    write_json(task.store / "batch.json", updated)
+    job["completedSteps"] = sorted(finished)
+    pending = remaining_steps(job, updated)
+    backfill = [n for n in pending if n in old["skippedSteps"] and
+                (job["status"] == "complete" or n <= job["completedStep"])]
+    if backfill:
+        resume_segment(task.store, updated, job, "pause", next((n for n in backfill if n in data.pauseSteps), backfill[-1]))
+    else:
+        if not pending:
+            job["status"] = "complete"
+        elif job["status"] == "complete":
+            job["status"] = "paused"
+        write_json(task.store / "job.json", job)
+    return read(task.store / "job.json")["status"]
 
 
-def start_segment(directory, target, job):
+def resume_segment(directory, batch, job, mode, target=None):
+    pending = remaining_steps(job, batch)
+    if not pending:
+        raise ValueError("所有启用步骤均已完成")
+    if target is None:
+        target = pending[0] if mode == "next" else pending[-1]
+        if mode == "pause":
+            target = next((n for n in pending if n in batch["pauseSteps"]), target)
+    if target < pending[0]:
+        raise ValueError("所选终点已完成或已跳过")
     write_json(directory / "job.json", job | {"status": "running", "targetStep": target, "phase": "",
-               "segmentStarted": time.time(), "currentStep": min(11, job["completedStep"] + 1), "error": None})
+               "segmentStarted": time.time(), "stepStarted": None, "currentStep": pending[0], "error": None})
     process = launch(directory, "batch", directory.name)
     (directory / "worker.pid").write_text(str(process.pid))
 
 
-def resume(task, target):
-    job = read(task.store / "job.json", {})
-    if not job or job.get("status") == "running":
+def resume(task, mode, target=None):
+    job = saved_job(task)
+    if not job or job["status"] == "running":
         raise ValueError("请选择已停靠的自动化任务")
-    if "completedStep" not in job:
-        stop = manifest(task.store / "batch.json")["settings"]["script"]["stop_after"]
-        job["completedStep"] = SCRIPT_STEPS.index(stop) + 1 if stop else (11 if job["status"] == "complete" else 0)
-    if target <= job["completedStep"]:
-        raise ValueError("续跑终点须在已完成步骤之后")
-    start_segment(task.store, target, job)
+    batch = saved_plan(read(task.store / "batch.json"))
+    resume_segment(task.store, batch, job, mode, target)
 
 
 def stop(task):
@@ -105,16 +153,18 @@ def stop(task):
         return
     if job.get("status") != "running":
         raise ValueError("该任务当前没有运行中的后台进程")
-    if job.get("phase") == "scriptpipe":
-        from .catalog import summary
-        step = next(s["number"] for s in summary(task)["steps"] if s["status"] == "running")
-        job.update(currentStep=step, completedStep=step-1)
     pid = int((task.store / "worker.pid").read_text())
     try:
         os.killpg(pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
+    job = read(task.store / "job.json")
     elapsed = job.get("elapsedSeconds", 0) + time.time() - job["segmentStarted"]
+    if job.get("stepStarted"):
+        times = job.setdefault("stepSeconds", {})
+        key = str(job["currentStep"])
+        times[key] = round(times.get(key, 0) + time.time() - job["stepStarted"], 2)
+        job["stepStarted"] = None
     write_json(task.store / "job.json", job | {"status": "paused", "interrupted": True, "elapsedSeconds": round(elapsed, 2)})
     (task.store / "updated").touch()
 
@@ -182,76 +232,94 @@ def run_images(command, run, codex=None):
                 proc.wait()
 
 
-def run_script(task, data, target):
-    script = data.settings.script
+def run_script(task, data, target, script, prompts, temperature):
     saved = manifest(task.store / "batch.json")
     cwd = saved.get("scriptCwd", ROOT)
     if "scriptArgs" in saved:
         args = iter(saved["scriptArgs"])
         command = [sys.executable, "-m", "scriptpipe"]
         for arg in args:
-            if arg in {"--model", "--reasoning-effort", "--max-tokens", "--concurrency", "--long-review", "--stop-after", "--notes", "--prompt-overrides"}:
+            if arg in {"--model", "--reasoning-effort", "--max-tokens", "--concurrency", "--temperature", "--review-reasoning-effort", "--long-review", "--stop-after", "--notes", "--prompt-overrides"}:
                 next(args)
             else:
                 command.append(arg)
     else:
-        command = [sys.executable, "-m", "scriptpipe", "--source", data.sourceFile, "--output", str(task.script),
-                   "--delivery", str(task.package), "--episodes", str(data.episodeCount), "--episode-minutes", str(data.episodeMinutes)]
+        command = [sys.executable, "-m", "scriptpipe", "--source", data.sourceFile, "--output", str(task.work),
+                   "--delivery", str(task.package)]
+        brief = saved.get("archivedBrief", {"episode_count": data.episodeCount, "target_episode_duration_seconds": data.episodeMinutes * 60})
+        if brief.get("episode_count"):
+            command += ["--episodes", str(brief["episode_count"])]
+        if brief.get("target_episode_duration_seconds"):
+            command += ["--episode-minutes", str(brief["target_episode_duration_seconds"] / 60)]
+        if task.script_state.get("reading", {}).get("context_tokens"):
+            command += ["--context-tokens", str(task.script_state["reading"]["context_tokens"])]
         if data.scope == "book":
             command += ["--whole-book", str(data.seasonNumber)]
         elif data.scope == "chapters":
             command += ["--chapters", str(data.chapterFirst), str(data.chapterLast)]
     command += ["--model", script.model, "--reasoning-effort", script.reasoning_effort, "--max-tokens", str(script.max_tokens),
                 "--concurrency", str(script.concurrency), "--long-review", script.long_review]
-    if target < 7:
-        command += ["--stop-after", SCRIPT_STEPS[target - 1]]
+    command += ["--stop-after", SCRIPT_STEPS[target - 1]]
+    if temperature is not None:
+        command += ["--temperature", str(temperature)]
     if (task.store / "notes.md").exists():
         command += ["--notes", str(task.store / "notes.md")]
-    if (task.store / "prompts.json").exists():
-        command += ["--prompt-overrides", str(task.store / "prompts.json")]
+    if prompts:
+        path = task.store / f"step{target:02d}-prompts.json"
+        write_json(path, prompts)
+        command += ["--prompt-overrides", str(path)]
     subprocess.run(command, cwd=cwd, check=True)
 
 
+def run_image_layer(package, plan, chosen, config, run, codex):
+    if not chosen:
+        return
+    tasks = {item.asset_id: item for item in plan.tasks}
+    needed = set(chosen)
+    stack = list(chosen)
+    while stack:
+        for ref in tasks[stack.pop()].reference_ids:
+            if ref not in needed:
+                needed.add(ref)
+                stack.append(ref)
+    write_json(run / "tasks.json", {"package_root": str(package), "config": config.model_dump(),
+        "tasks": [asdict(t) for t in plan.tasks if t.asset_id in needed],
+        "copies": [asdict(c) for c in plan.copies if c.asset_id in needed]})
+    run_images([sys.executable, "-m", "imagepipe", "resume", str(run)], run, codex)
+
+
 def run_batch(task):
-    data = Batch.model_validate(read(task.store / "batch.json"))
+    saved = read(task.store / "batch.json")
+    data = Batch.model_validate(saved | saved_plan(saved))
     job_file = task.store / "job.json"
     job = read(job_file)
-    target = job["targetStep"]
-    completed = job["completedStep"]
-    if completed < 7:
-        job.update(phase="scriptpipe", interrupted=False)
+    finished = completed_steps(job, data.skippedSteps)
+    for step in remaining_steps(job, saved_plan(saved)):
+        if step > job["targetStep"]:
+            break
+        started = time.time()
+        job.update(phase="scriptpipe" if step <= 7 else "imagepipe", currentStep=step, stepStarted=started, interrupted=False)
         write_json(job_file, job)
-        run_script(task, data, min(target, 7))
-        completed = min(target, 7)
-        job.update(completedStep=completed, currentStep=completed)
+        edits = saved.get("stepConfigs", {}).get(str(step), {})
+        provider, config = step_settings(saved, step, data.settings)
+        prompts = step_prompts(task, step)
+        if step <= 7:
+            config.script.long_review = "off" if 6 in data.skippedSteps else "report"
+            run_script(task, data, step, config.script, prompts, edits.get("temperature"))
+        else:
+            image = image_config(provider, config)
+            episodes = parse_episode_range(data.episodes) if data.episodes else None
+            plan = compile_plan(task.package, image, episodes, prompt_overrides=prompts)
+            slots = {s["asset_id"]: s for s in task.slots}
+            chosen = {t.asset_id for t in plan.tasks if image_step(slots[t.asset_id], t.reference_ids, slots) == step}
+            run = ROOT / "runs/imagepipe" / task.id / provider / f"step{step:02d}"
+            run_image_layer(task.package, plan, chosen, image, run, config.codex if provider == "codex" else None)
+        finished.add(step)
+        times = job.setdefault("stepSeconds", {})
+        times[str(step)] = round(times.get(str(step), 0) + time.time() - started, 2)
+        job.update(completedSteps=sorted(finished), completedStep=max(finished), stepStarted=None)
         write_json(job_file, job)
-    if target <= 7:
-        return
-    config = image_config(data.imageProvider, data.settings)
-    episodes = parse_episode_range(data.episodes) if data.episodes else None
-    plan = compile_plan(task.package, config, episodes, prompt_overrides=manifest(task.store / "prompts.json"))
-    slots = {s["asset_id"]: s for s in task.slots}
-    tasks = {t.asset_id: t for t in plan.tasks}
-    levels = {k: image_step(slots[k], t.reference_ids, slots) for k, t in tasks.items()}
-    for step in range(max(8, completed + 1), target + 1):
-        job.update(phase="imagepipe", currentStep=step, interrupted=False)
-        write_json(job_file, job)
-        chosen = {k for k, level in levels.items() if level == step}
-        stack = list(chosen)
-        while stack:
-            for ref in tasks[stack.pop()].reference_ids:
-                if ref not in chosen:
-                    chosen.add(ref)
-                    stack.append(ref)
-        if chosen:
-            run = ROOT / "runs/imagepipe" / task.id / data.imageProvider / f"step{step:02d}"
-            write_json(run / "tasks.json", {"package_root": str(task.package), "config": config.model_dump(),
-                "tasks": [asdict(t) for t in plan.tasks if t.asset_id in chosen],
-                "copies": [asdict(c) for c in plan.copies if c.asset_id in chosen]})
-            run_images([sys.executable, "-m", "imagepipe", "resume", str(run)], run,
-                       data.settings.codex if data.imageProvider == "codex" else None)
-        job["completedStep"] = step
-        write_json(job_file, job)
+    return "paused" if remaining_steps(job, saved_plan(saved)) else "complete"
 
 
 def single_image(directory, package, node, prompt, paths, config, codex=None):

@@ -5,7 +5,8 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 from pathlib import Path
 
-from imagepipe.cli import _load_config
+from .jobs import image_config
+from .schema import step_settings, step_prompts
 from imagepipe.plan import _dependencies, compile_plan
 from scriptpipe.llm import parse_json
 from .catalog import recorded_path
@@ -293,9 +294,11 @@ class CallIndex:
             plan = self.plans.get(node, {})
             slot = self.slots[node]
             if not plan:
-                config = _load_config(ROOT / "configs/imagepipe_codex.yaml", "codex")
+                step = self.image_steps[node]
+                provider, options = step_settings(manifest(self.task.store / "batch.json"), step)
+                config = image_config(provider, options)
                 compiled = compile_plan(self.task.package, config, [slot["episode_id"]] if slot.get("episode_id") else None,
-                                        prompt_overrides=manifest(self.task.store / "prompts.json"))
+                                        prompt_overrides=step_prompts(self.task, step))
                 plan = asdict(next(t for t in compiled.tasks if t.asset_id == node))
             refs = [media(self.task.package / self.slots[k]["path"], self.slot_title(self.slots[k]), [k])
                     for k in plan["reference_ids"]]

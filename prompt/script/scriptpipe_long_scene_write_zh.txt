@@ -189,3 +189,5 @@
   ]
 }
 ```
+
+历史分场计划若只含 scene.beats，请保留其中的对白和动作顺序，先在返回对象顶层给出原生 events 数组。为每项分配 id，动作填写 action_zh，对白填写 speaker_id、text_zh、voiceover。再按本模板生成 shots，event_refs 引用这些 id。

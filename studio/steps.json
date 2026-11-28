@@ -1,0 +1,13 @@
+[
+  {"name":"原著阅读","output":"原著切段、分块摘要与分季范围","templates":["prompt/script/scriptpipe_long_reader_zh.txt","prompt/script/scriptpipe_long_season_map_zh.txt"]},
+  {"name":"整季规划","output":"人物、场景、道具与分集大纲","templates":["prompt/script/scriptpipe_long_season_plan_zh.txt"]},
+  {"name":"开场编剧","output":"每集前 5–10 秒的开场钩子","templates":["prompt/script/scriptpipe_long_episode_opening_zh.txt"]},
+  {"name":"分场规划","output":"单集分场事件表","templates":["prompt/script/scriptpipe_long_episode_plan_zh.txt"]},
+  {"name":"分镜与装配","output":"逐场镜头、对白与英文提示词","templates":["prompt/script/scriptpipe_long_scene_write_zh.txt"]},
+  {"name":"校验与审阅","output":"结构检查与单集、整季 LLM 审阅报告","templates":["prompt/script/scriptpipe_long_episode_review_zh.txt","prompt/script/scriptpipe_long_season_review_zh.txt"]},
+  {"name":"制作包导出","output":"script.md、package.json 与图像槽位","templates":["prompt/script/scriptpipe_export_h3_i2va.txt"]},
+  {"name":"共享基础素材","output":"人物身份图、固定场景与基础道具图","templates":["prompt/image/imagepipe_character_identity.txt","prompt/image/imagepipe_character_master.txt","prompt/image/imagepipe_location_reference.txt","prompt/image/imagepipe_prop_reference.txt"]},
+  {"name":"派生共享素材","output":"人物服装与派生道具图","templates":["prompt/image/imagepipe_wardrobe_edit.txt","prompt/image/imagepipe_prop_edit.txt"]},
+  {"name":"场景锚帧","output":"每场锚点镜头的首帧","templates":["prompt/image/imagepipe_first_frame.txt"]},
+  {"name":"跟随首帧","output":"同场其余镜头的首帧","templates":["prompt/image/imagepipe_first_frame.txt"]}
+]

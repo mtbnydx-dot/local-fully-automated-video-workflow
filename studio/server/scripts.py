@@ -1,14 +1,14 @@
 """Apply an edited authoring stage with scriptpipe's scene resolver, assembler and exporter."""
-from scriptpipe.export import export_season
+from scriptpipe.export import episode_shot, export_season
 from scriptpipe.checks import check_episode
 from scriptpipe.long_checks import check_long_plan, check_long_season, check_opening, check_scene, resolve_scene
 from scriptpipe.long_pipeline import assemble_episode, asset_catalog, compact_episode, merge_opening, prepare_episodes, production_brief, scene_assets, source_excerpt, sync_scene_plan
 from scriptpipe.reading import _season_bounds, season_window
 from videopipe.inputs import load_config
 from .files import ROOT, manifest, read, text_file, write_json
-from .schema import settings
+from .schema import step_settings, step_prompts
 from videopipe.prompts import template_text
-from .steps import episode_of, script_path, script_template
+from .steps import episode_of, script_path, script_step, script_template
 
 
 def production(task, ep):
@@ -18,16 +18,6 @@ def production(task, ep):
 
 def episode_draft(task, eid):
     return manifest(task.work / "drafts" / (eid + ".json")) or manifest(task.package / "episodes" / eid / "storyboard.json")
-
-
-def episode_shot(shot):
-    if "story_events" in shot:
-        return shot
-    events = []
-    if action := shot.get("beat_zh") or shot.get("action_start_zh"):
-        events.append({"action_zh": action})
-    events.extend(shot.get("dialogue", []))
-    return {**shot, "story_events": [{"id": str(i), **event} for i, event in enumerate(events)]}
 
 
 def review_input(task, outline):
@@ -242,7 +232,7 @@ def apply_script(task, node, candidate, directory):
         # Stage text first so a failed export never damages the currently published package.
         staging = directory / "export"
         checks = check_long_season(episodes, season, config=config)
-        overview = export_season(season, episodes, staging, config, prompt_overrides=manifest(task.store / "prompts.json"))
+        overview = export_season(season, episodes, staging, config, prompt_overrides=step_prompts(task, 7))
         quality = dict(read(task.work / "quality.json", {}))
         reports = [i for i in quality.get("open_errors", []) if i in quality.get("model_review", {}).get("issues", [])
                    or any(i in r.get("issues", []) for r in quality.get("episode_reviews", []))]
@@ -340,13 +330,15 @@ def rebuild_record(task, row, paths, scene_id):
         scene = next(s for s in episode_plan(task, outline)["scenes"] if s["id"] == node)
         payload.update(episode_id=eid, scene=scene, assets=scene_assets(season, scene) if "events" in scene else asset_catalog(season),
                        brief={k: brief[k] for k in ("width", "height", "dialogue_language", "maximum_requested_duration_seconds", "non_diegetic_music", "on_screen_text")})
-    overrides = manifest(task.store / "prompts.json")
-    options = manifest(task.store / "batch.json").get("settings", {}).get("script") or settings().script.model_dump()
+    step = script_step(node)
+    batch = manifest(task.store / "batch.json")
+    overrides = step_prompts(task, step)
+    _, config = step_settings(batch, step)
+    options = config.script.model_dump()
     template = script_template(node)
     checks = sorted((task.work / "checks").glob(f"*{node}_v*.json"))
     params = {k: options[k] for k in ("reasoning_effort", "max_tokens")}
-    if node.endswith("_review"):
-        params["temperature"] = 0.3
+    params["temperature"] = batch.get("stepConfigs", {}).get(str(step), {}).get("temperature", 0.3 if node.endswith("_review") else 0.7)
     return row | dict(systemSkill=template_text(ROOT / "skills/short-drama-writing/SKILL.md", overrides),
         systemTemplate=template_text(ROOT / template, overrides), templatePath=template, userPayload=payload,
         responseJson=saved, model=options["model"], params=params,

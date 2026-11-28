@@ -5,7 +5,9 @@ from pathlib import Path
 import subprocess
 
 from .catalog import summary
-from .files import now, read, relative, write_json
+from .files import ROOT, now, read, relative, write_json
+from .steps import archived_step
+from .records import call_index
 from .schema import Batch, settings
 
 
@@ -48,9 +50,17 @@ def pause_external(task):
     live = active_runs([task]).get(task.id)
     if not live:
         raise ValueError("该任务当前没有运行中的 CLI")
-    info = summary(task, live=live)
-    args = live["args"]
-    cwd = Path(live["cwd"])
+    take_over(task, live)
+
+
+def take_over(task, live=None):
+    if (task.store / "batch.json").exists():
+        raise ValueError("该任务已在控制台中")
+    if live is None and active_runs([task]):
+        raise ValueError("请先暂停运行中的 CLI")
+    info = summary(task, call_index(task), live)
+    args = live["args"] if live else []
+    cwd = Path(live["cwd"]) if live else ROOT
     run = task.script_state
     reading = run.get("reading", {})
     brief = run.get("brief", {})
@@ -63,7 +73,7 @@ def pause_external(task):
     if "--concurrency" in args:
         options.script.concurrency = int(args[args.index("--concurrency") + 1])
     episodes = ""
-    if live["module"] == "imagepipe":
+    if live and live["module"] == "imagepipe":
         if "--episodes" in args:
             episodes = args[args.index("--episodes") + 1]
         elif args[0] == "resume":
@@ -75,17 +85,27 @@ def pause_external(task):
                  chapterFirst=chapters[0], chapterLast=chapters[1], seasonNumber=reading.get("whole_book_season") or 1,
                  episodeCount=info["episodeCount"] or 1, episodeMinutes=(brief.get("target_episode_duration_seconds") or 60)/60,
                  imageProvider="gpt" if info["imageProvider"] == "gpt" else "codex", settings=options,
-                 episodes=episodes)
+                 episodes=episodes, skippedSteps=[6] if options.script.long_review == "off" else [])
     task.store.mkdir(parents=True, exist_ok=True)
-    write_json(task.store / "batch.json", data.model_dump(exclude={"notes", "prompts", "sourceText"}) |
-               {"deliveryDir": str(task.package), "scriptRunDir": str(task.script) if task.script else None,
+    write_json(task.store / "batch.json", data.model_dump(exclude={"notes", "prompts", "sourceText"}, exclude_none=True) |
+               {"deliveryDir": str(task.package), "scriptRunDir": str(task.work),
                 "notesPath": relative(task.store / "notes.md"),
-                **({"scriptArgs": args, "scriptCwd": str(cwd)} if live["module"] == "scriptpipe" else {})})
+                "archivedBrief": brief, **({"scriptArgs": args, "scriptCwd": str(cwd)} if live and live["module"] == "scriptpipe" else {})})
     notes = (cwd / args[args.index("--notes")+1]).read_text() if "--notes" in args else ""
     (task.store / "notes.md").write_text(notes, encoding="utf-8")
     prompts = read(cwd / args[args.index("--prompt-overrides")+1]) if "--prompt-overrides" in args else {}
     write_json(task.store / "prompts.json", prompts)
-    os.kill(live["pid"], signal.SIGTERM)
-    step = info["external"]["step"]
-    write_json(task.store / "job.json", {"status": "paused", "interrupted": True, "elapsedSeconds": live["elapsedSeconds"],
-               "currentStep": step, "completedStep": step-1, "startedAt": run.get("started_at") or now(), "targetStep": 11})
+    if live:
+        os.kill(live["pid"], signal.SIGTERM)
+        current = info["external"]["step"]
+        finished = set(range(1, current))
+    else:
+        last = archived_step(task)
+        finished = set(range(1, last + 1))
+        finished.update(s["number"] for s in info["steps"] if s["number"] >= 8 and s["status"] == "done")
+        current = max(finished, default=0)
+    finished -= set(data.skippedSteps)
+    status = "complete" if len(finished) + len(data.skippedSteps) == 11 else "paused"
+    write_json(task.store / "job.json", {"status": status, "interrupted": bool(live), "elapsedSeconds": live["elapsedSeconds"] if live else 0,
+               "currentStep": current, "completedStep": max(finished, default=0), "completedSteps": sorted(finished),
+               "startedAt": run.get("started_at") or now(), "targetStep": 11})
