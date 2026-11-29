@@ -160,6 +160,7 @@ class Resume(BaseModel):
 class RunSteps(BaseModel):
     steps: list[StepNumber] = Field(min_length=1)
     episodes: str = ""
+    overwrite: bool = False
     exportDelivery: bool = False
     deliveryName: str = ""
 

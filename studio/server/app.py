@@ -137,8 +137,8 @@ def options(key: str):
 
 
 @app.put("/api/tasks/{key}/options")
-def edit_options(key: str, data: TaskEdits):
-    return {"saved": True, "status": save_edits(task_for(key), data)}
+def edit_options(key: str, data: TaskEdits, backfill: bool = True):
+    return {"saved": True, "status": save_edits(task_for(key), data, resume_backfill=backfill)}
 
 
 @app.post("/api/tasks/{key}/resume", status_code=202)

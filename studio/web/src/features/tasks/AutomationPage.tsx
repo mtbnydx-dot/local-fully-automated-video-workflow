@@ -51,15 +51,16 @@ function Console({ task, files, defaults, open, refresh, onDelete }: { task: Dra
   useEffect(() => {
     if (task.batch) request<TaskOptions>(base + '/options').then(setOptions).catch(e => setMessage(e.message))
   }, [base, !!task.batch])
+  async function saveOptions(backfill = true) {
+    if (!options) return task.status
+    const saved = await request<{ status: DramaTask['status'] }>(base + '/options' + (backfill ? '' : '?backfill=false'), 'PUT', options)
+    return saved.status
+  }
   async function action(path: string, mode?: string) {
     setBusy(true)
     setMessage('')
     try {
-      let status = task.status
-      if (options && path !== 'stop') {
-        const saved = await request<{status:DramaTask['status']}>(base + '/options', 'PUT', options)
-        status = saved.status
-      }
+      const status = path === 'stop' ? task.status : await saveOptions()
       if (path === 'resume') {
         if (status !== 'running' && status !== 'complete') await request(base + '/resume', 'POST', { mode })
       } else if (path !== 'options') await request(base + '/' + path, 'POST')
@@ -90,7 +91,7 @@ function Console({ task, files, defaults, open, refresh, onDelete }: { task: Dra
       <DeleteTaskButton onDelete={onDelete} />
     </div>
     {(message || task.error) && <p className="notice" role="status">{message || task.error}</p>}
-    {task.batch && <RunSteps id={task.id} running={running} refresh={refresh} />}
+    {task.batch && <RunSteps id={task.id} running={running} refresh={refresh} beforeRun={async () => { await saveOptions(false) }} />}
     <details className="form-section"><summary><Terminal size={15} /> 运行日志</summary><Logs id={task.id} running={running} /></details>
     {task.external && <StepCards plan={{}} update={() => {}} settings={defaults} provider={task.imageProvider === 'gpt' ? 'gpt' : 'codex'}
       files={files} prompts={{}} changePrompts={() => {}} progress={task.steps} running open={n => open(task.id,n)} />}

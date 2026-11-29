@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 
 import yaml
@@ -186,7 +187,7 @@ def _season_bible(season: dict) -> str:
 
 
 def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path: Path | PipelineConfig,
-                  *, prompt_overrides: dict[str, str] | None = None) -> dict:
+                  *, prompt_overrides: dict[str, str] | None = None, rewrite_episodes: set[str] | None = None) -> dict:
     """Write packages with explicit missing image bindings; return delivery counts.
 
     No placeholder image is fabricated. package.json matches ScriptPackage, but
@@ -211,11 +212,25 @@ def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path
         "episodes": [],
     }
     all_first_frames = []
+    previous = {}
+    saved_frames = defaultdict(list)
+    if rewrite_episodes is not None and (out_dir / "overview.json").is_file():
+        previous = {ep["id"]: ep for ep in json.loads((out_dir / "overview.json").read_text())["episodes"]}
+        for frame in json.loads((out_dir / "image_slots.json").read_text())["first_frames"]:
+            saved_frames[frame["episode_id"]].append(frame)
     scripts = [f"# {season['title']} · 全季剧本", "", season.get("logline", ""), ""]
     season_numbers = {plan["id"]: i for i, plan in enumerate(season["episodes"], start=1)}
     for episode in episodes:
         episode_id = _identifier(episode["id"])
         episode_dir = out_dir / "episodes" / episode_id
+        selected = rewrite_episodes is None or episode_id in rewrite_episodes
+        if not selected and episode_id in previous:
+            overview["episodes"].append(previous[episode_id])
+            overview["planned_duration_seconds"] += previous[episode_id]["planned_duration_seconds"]
+            all_first_frames.extend(saved_frames[episode_id])
+            scripts.extend([(episode_dir / "script.md").read_text(encoding="utf-8"), "---", ""])
+            continue
+        episode_template = template if selected else template_text(_PROMPT)
         episode_dir.mkdir(parents=True, exist_ok=True)
         package = {"title": episode["title"], "script": "script.md", "shots": []}
         episode_slots: dict[str, dict] = {}
@@ -254,7 +269,7 @@ def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path
                 }
                 bindings.append({"asset_id": reference_id, "path": reference["path"], "role": "review_only", "prompt_ref": ""})
             package["shots"].append({
-                "id": shot_id, "prompt": _compile_prompt(shot, season, template, production.script),
+                "id": shot_id, "prompt": _compile_prompt(shot, season, episode_template, production.script),
                 "duration": shot["duration"], "width": media.width, "height": media.height, "fps": media.fps,
                 "seed": season_numbers[episode_id] * 1000 + shot_index,
                 "asset_bindings": bindings, "acceptance": shot.get("acceptance_en", []),
@@ -269,15 +284,15 @@ def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path
         (episode_dir / "script.md").write_text(script, encoding="utf-8")
         (episode_dir / "production.yaml").write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
         scripts.extend([script, "---", ""])
-        overview["shot_count"] += len(episode["shots"])
         overview["planned_duration_seconds"] += duration
-        overview["image_slot_count"] += len(episode["shots"])
         overview["episodes"].append({
             "id": episode_id, "title": episode["title"], "path": f"episodes/{episode_id}",
             "package": f"episodes/{episode_id}/package.json", "shot_count": len(episode["shots"]),
             "planned_duration_seconds": round(duration, 3), "image_slot_count": len(episode_slots),
         })
+    overview["shot_count"] = sum(ep["shot_count"] for ep in overview["episodes"])
     overview["planned_duration_seconds"] = round(overview["planned_duration_seconds"], 3)
+    overview["image_slot_count"] = len(shared_slots) + len(all_first_frames)
     _write_json(out_dir / "image_slots.json", {"status": "pending_images", "shared_assets": list(shared_slots.values()), "first_frames": all_first_frames})
     _write_json(out_dir / "overview.json", overview)
     (out_dir / "screenplay.md").write_text("\n".join(scripts), encoding="utf-8")

@@ -35,6 +35,7 @@ def main() -> None:
                         help="Model context window used to budget reading and planning inputs")
     parser.add_argument("--delivery", type=Path, help="Long-form handoff directory, e.g. /data/season")
     parser.add_argument("--stop-after", choices=("reading", "season", "openings", "plans", "drafts", "review", "exported"), help="Save the selected long-form stage and exit")
+    parser.add_argument("--rerun-stage", action="store_true", help="Recompute the --stop-after stage for the selected episodes")
     parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY,
                         help=f"Maximum simultaneous model requests (default: {DEFAULT_CONCURRENCY})")
     parser.add_argument("--reasoning-effort", choices=("low", "high", "max"), default="high")
@@ -47,6 +48,8 @@ def main() -> None:
     parser.add_argument("--prompt-overrides", type=Path, help="JSON mapping of repository template paths to task-specific prompt text")
     parser.add_argument("--notes", type=Path, help="Optional source-specific editorial notes")
     args = parser.parse_args()
+    if args.rerun_stage and not args.stop_after:
+        parser.error("--rerun-stage requires --stop-after")
     if args.concurrency < 1 or args.max_tokens < 1:
         parser.error("concurrency and max-tokens must be positive")
     key_name = args.key_name or ("GLMKEY" if args.model.startswith("glm") else DEFAULT_KEY_NAME)
@@ -63,7 +66,7 @@ def main() -> None:
                 only_episodes=args.only_episodes,
                 chapters=args.chapters, whole_book_season=args.whole_book, context_tokens=args.context_tokens,
                 production_config=args.production_config, notes_path=args.notes, delivery=args.delivery,
-                stop_after=args.stop_after, review_reasoning_effort=args.review_reasoning_effort,
+                stop_after=args.stop_after, rerun_stage=args.rerun_stage, review_reasoning_effort=args.review_reasoning_effort,
                 long_review=args.long_review, prompt_overrides=overrides, temperature=args.temperature,
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))

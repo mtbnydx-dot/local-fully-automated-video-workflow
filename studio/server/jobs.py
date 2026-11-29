@@ -98,7 +98,7 @@ def saved_job(task):
     return job
 
 
-def save_edits(task, data: TaskEdits):
+def save_edits(task, data: TaskEdits, *, resume_backfill=True):
     batch = read(task.store / "batch.json")
     job = saved_job(task)
     if not batch or job["status"] == "running":
@@ -115,7 +115,7 @@ def save_edits(task, data: TaskEdits):
     pending = remaining_steps(job, updated)
     backfill = [n for n in pending if n in old["skippedSteps"] and
                 (job["status"] == "complete" or n <= job["completedStep"])]
-    if backfill:
+    if backfill and resume_backfill:
         resume_segment(task.store, updated, job, "pause", next((n for n in backfill if n in data.pauseSteps), backfill[-1]))
     else:
         if not pending:
@@ -159,7 +159,7 @@ def start_steps(task, data: RunSteps):
         job = saved_job(task)
     if job["status"] == "running":
         raise ValueError("请先暂停当前执行")
-    job["customRun"] = {"steps": steps, "episodes": data.episodes, "episodeIds": ids,
+    job["customRun"] = {"steps": steps, "episodes": data.episodes, "episodeIds": ids, "overwrite": data.overwrite,
                         "exportDelivery": data.exportDelivery, "deliveryName": name}
     start_segment(task.store, job, "steps", steps[0], steps[-1])
 
@@ -281,7 +281,7 @@ def run_images(command, run, codex=None):
                 proc.wait()
 
 
-def run_script(task, data, target, script, prompts, temperature):
+def run_script(task, data, target, script, prompts, temperature, *, overwrite=False):
     saved = manifest(task.store / "batch.json")
     cwd = saved.get("scriptCwd", ROOT)
     if "scriptArgs" in saved:
@@ -289,6 +289,8 @@ def run_script(task, data, target, script, prompts, temperature):
         command = [sys.executable, "-m", "scriptpipe"]
         for arg in args:
             option, equals, _ = arg.partition("=")
+            if option == "--rerun-stage":
+                continue
             if option in {"--model", "--reasoning-effort", "--max-tokens", "--concurrency", "--temperature", "--review-reasoning-effort", "--long-review", "--stop-after", "--notes", "--prompt-overrides", "--only-episodes"}:
                 if not equals:
                     next(args)
@@ -311,6 +313,8 @@ def run_script(task, data, target, script, prompts, temperature):
     command += ["--model", script.model, "--reasoning-effort", script.reasoning_effort, "--max-tokens", str(script.max_tokens),
                 "--concurrency", str(script.concurrency), "--long-review", script.long_review]
     command += ["--stop-after", SCRIPT_STEPS[target - 1]]
+    if overwrite:
+        command.append("--rerun-stage")
     if target >= 3 and data.scriptEpisodes:
         command += ["--only-episodes", data.scriptEpisodes]
     if temperature is not None:
@@ -359,14 +363,21 @@ def run_batch(task, *, custom=False):
     job_file = task.store / "job.json"
     job = read(job_file)
     finished = completed_steps(job, data.skippedSteps)
+    previously_finished = finished.copy()
     request = job["customRun"] if custom else None
+    overwrite = bool(request and request.get("overwrite"))
     if request:
         data.scriptEpisodes = request["episodes"]
         episodes = request["episodeIds"]
         selected = request["steps"]
         script_steps = [s for s in selected if s <= 7]
-        steps = script_steps[-1:] + [s for s in selected if s >= 8]
+        steps = selected if overwrite else script_steps[-1:] + [s for s in selected if s >= 8]
         review = 6 in selected
+        if overwrite:
+            finished.difference_update(selected)
+            job.update(completedSteps=sorted(finished), completedStep=max(finished, default=0))
+            write_json(job_file, job)
+            clear_script_outputs(task.work, script_steps, episodes)
     else:
         episodes = parse_episode_range(data.episodes) if data.episodes else None
         steps = [s for s in remaining_steps(job, saved_plan(saved)) if s <= job["targetStep"]]
@@ -383,17 +394,17 @@ def run_batch(task, *, custom=False):
         provider, config = step_settings(saved, step, data.settings)
         prompts = step_prompts(task, step)
         if step <= 7:
-            if request:
+            if request and not overwrite:
                 for n in script_steps:
                     prompts.update(saved.get("stepConfigs", {}).get(str(n), {}).get("prompts", {}))
             config.script.long_review = "report" if review else "off"
-            run_script(task, data, step, config.script, prompts, edits.get("temperature"))
+            run_script(task, data, step, config.script, prompts, edits.get("temperature"), overwrite=overwrite)
         else:
             selected_ids = episodes or exported_episodes(task)
-            render_step(task, step, selected_ids, provider, config, prompts, custom)
-        # A run on a subset leaves the original batch's resume cursor available for other episodes.
-        done = script_steps if custom and step <= 7 else [step]
-        finished.update(n for n in done if not custom or not episodes or n <= 2)
+            render_step(task, step, selected_ids, provider, config, prompts, custom, overwrite=overwrite)
+        # A successful subset rerun restores any step that was already complete for the season.
+        done = script_steps if custom and not overwrite and step <= 7 else [step]
+        finished.update(n for n in done if not custom or not episodes or n <= 2 or n in previously_finished)
         times = job.setdefault("stepSeconds", {})
         times[str(step)] = round(times.get(str(step), 0) + time.time() - started, 2)
         job.update(completedSteps=sorted(finished), completedStep=max(finished, default=0), stepStarted=None)
@@ -408,11 +419,41 @@ def exported_episodes(task):
     return [e["id"] for e in manifest(task.package / "overview.json").get("episodes", [])]
 
 
-def render_step(task, step, episodes, provider, config, prompts, custom):
+def clear_script_outputs(work, steps, episodes):
+    patterns = []
+    if 1 in steps:
+        patterns += ["reading/seasons.json", "reading/scope.json", "reading/season_input.json"]
+    if 2 in steps:
+        patterns.append("season.json")
+    if 6 in steps and not episodes:
+        patterns += ["reviews/season_0.json", "review_inputs/season_0.json", "quality.json"]
+    by_step = {3: ["openings/{}.json"], 4: ["plans/{}.json"],
+               5: ["scenes/{}", "drafts/{}.json", "assembled_plans/{}.json"],
+               6: ["reviews/{}_0.json", "review_inputs/{}_0.json"]}
+    for step in steps:
+        for template in by_step.get(step, []):
+            patterns.extend(template.format(ep) for ep in episodes or ["ep*"])
+    for pattern in patterns:
+        for path in work.glob(pattern):
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+
+
+def render_step(task, step, episodes, provider, config, prompts, custom, *, overwrite=False):
     image = image_config(provider, config)
     plan = compile_plan(task.package, image, episodes, prompt_overrides=prompts)
     slots = {s["asset_id"]: s for s in task.slots}
     chosen = {t.asset_id for t in plan.tasks if image_step(slots[t.asset_id], t.reference_ids, slots) == step}
+    if overwrite:
+        for item in plan.tasks:
+            if item.asset_id in chosen:
+                Path(item.target_path).unlink(missing_ok=True)
+        # Existing episode copies may share an inode with other episodes.
+        for item in plan.copies:
+            if item.asset_id in chosen:
+                Path(item.target_path).unlink(missing_ok=True)
     # Each custom selection has its own imagepipe state; generated PNGs are shared in the project.
     layer = f"step{step:02d}" + (f"-{time.time_ns()}" if custom else "")
     run = ROOT / "runs/imagepipe" / task.id / provider / layer

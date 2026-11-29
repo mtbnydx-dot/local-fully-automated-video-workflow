@@ -10,9 +10,12 @@ const presets = [
   { label: '补图到首帧 Step 8–11', steps: [8, 9, 10, 11] },
 ]
 
-export default function RunSteps({ id, running, refresh }: { id: string; running: boolean; refresh: () => Promise<void> }) {
+export default function RunSteps({ id, running, refresh, beforeRun }: {
+  id: string; running: boolean; refresh: () => Promise<void>; beforeRun?: () => Promise<void>
+}) {
   const [steps, setSteps] = useState<number[]>([])
   const [episodes, setEpisodes] = useState('')
+  const [overwrite, setOverwrite] = useState(false)
   const [exportDelivery, setExportDelivery] = useState(false)
   const [deliveryName, setDeliveryName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -26,8 +29,9 @@ export default function RunSteps({ id, running, refresh }: { id: string; running
     setBusy(true)
     setMessage('')
     try {
+      await beforeRun?.()
       await request(taskPath(id) + '/run-steps', 'POST', {
-        steps, episodes: episodes.trim(), exportDelivery, deliveryName: deliveryName.trim(),
+        steps, episodes: episodes.trim(), overwrite, exportDelivery, deliveryName: deliveryName.trim(),
       })
       setMessage('已启动，可在运行日志查看进度。')
       await refresh()
@@ -44,6 +48,8 @@ export default function RunSteps({ id, running, refresh }: { id: string; running
           ? [...steps, i + 1].sort((a, b) => a - b) : steps.filter(n => n !== i + 1))} />{i + 1} · {name}
       </label>)}</div>
       <Field label="目标集数范围"><input placeholder="全部集数，或 ep05,ep08-ep12" value={episodes} onChange={e => setEpisodes(e.target.value)} /></Field>
+      <label className="checkbox-line"><input type="checkbox" checked={overwrite}
+        onChange={e => setOverwrite(e.target.checked)} />覆盖已有产物（清除所选步骤缓存后重跑）</label>
       <label className="checkbox-line"><input type="checkbox" checked={exportDelivery}
         onChange={e => setExportDelivery(e.target.checked)} />执行完成后导出独立剧本包到 deliveries/</label>
       {exportDelivery && <Field label="交付目录名"><input placeholder="默认使用任务名和集数范围" value={deliveryName}

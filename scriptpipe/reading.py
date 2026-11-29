@@ -102,15 +102,15 @@ def preview_source(path, context_tokens, max_tokens, planning_input):
 
 
 async def prepare_source(path: Path, out: Path, client, prompt, planning_input: dict, *,
-                         chapters, whole_book_season, context_tokens, max_tokens, analyze_book=False):
+                         chapters, whole_book_season, context_tokens, max_tokens, analyze_book=False, rerun_stage=None):
     """Return original numbered paragraphs and the selected season's P1 input."""
     directory = out / "reading"
     reader = prompt("long_reader_zh")
     seasons = prompt("long_season_map_zh")
     budget = _budget(prompt, planning_input, context_tokens, max_tokens)
     season_path = directory / "seasons.json"
-    season_map = json.loads(season_path.read_text(encoding="utf-8")) if season_path.is_file() else {}
-    if season_map and (out / "source.paragraphs.json").is_file():
+    season_map = json.loads(season_path.read_text(encoding="utf-8")) if rerun_stage != "reading" and season_path.is_file() else {}
+    if (season_map or rerun_stage) and (out / "source.paragraphs.json").is_file():
         paragraphs = json.loads((out / "source.paragraphs.json").read_text(encoding="utf-8"))
         headings = [i for i, p in enumerate(paragraphs) if CHAPTER.match(p["text"])]
         starts = [0, *headings[1:]]
@@ -143,13 +143,17 @@ async def prepare_source(path: Path, out: Path, client, prompt, planning_input: 
         return result
 
     context = {}
+    cached = _cached_book_chunks(directory, len(paragraphs)) if rerun_stage == "reading" else []
     if whole_book_season is not None or analyze_book:
         if not season_map:
-            material = await _material(paragraphs, starts, weights, budget, read, summarize_all=analyze_book)
+            material = await _material(paragraphs, starts, weights, budget, read, summarize_all=analyze_book or bool(cached),
+                                       book_chunks=cached, directory=directory)
             season_map = await client.complete("seasons", seasons, {**planning_input, **material})
             _season_bounds(season_map, len(paragraphs))
             if analyze_book:
                 season_map["book_chunks"] = sorted(book_chunks)
+            elif cached:
+                season_map["book_chunks"] = cached
             write_json(season_path, season_map)
         if analyze_book:
             return paragraphs, {**season_map, "chapter_starts": starts}
@@ -159,8 +163,23 @@ async def prepare_source(path: Path, out: Path, client, prompt, planning_input: 
     write_json(directory / "scope.json", scope)
     relative_starts = [index - first for index in starts if first <= index < last]
     material = await _material(paragraphs[first:last], relative_starts, weights[first:last], budget, read,
-                               book_chunks=season_map.get("book_chunks", []), directory=directory)
+                               book_chunks=season_map.get("book_chunks", cached), directory=directory)
     return paragraphs, {"source_scope": scope, **material}
+
+
+def _cached_book_chunks(directory, last):
+    # Reading the entire book and reading one season can leave overlapping ranges in this directory.
+    ranges = [tuple(map(int, path.stem.split("_")[-2:])) for path in directory.glob("source_paragraphs_*_*.json")]
+    ends = {}
+    for a, b in sorted(ranges, reverse=True):
+        if b == last or b + 1 in ends:
+            ends.setdefault(a, b)
+    chunks = []
+    first = 1
+    while first in ends:
+        chunks.append([first, ends[first]])
+        first = ends[first] + 1
+    return chunks
 
 
 async def _material(paragraphs, starts, weights, budget, read, *, summarize_all=False, book_chunks=(), directory=None):
