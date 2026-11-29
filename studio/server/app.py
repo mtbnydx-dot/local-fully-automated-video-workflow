@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from .artifacts import detail
 from .catalog import discover, summary, task_for
 from .files import IMAGE_EXTENSIONS, TEXT_EXTENSIONS, ROOT, STORE, browse, project_file, relative, save_template, templates, thumbnail, write_json
-from .jobs import image_config, resume, save_edits, start_batch, start_steps, stop, task_edits
+from .jobs import delete_task, image_config, resume, save_edits, start_batch, start_steps, stop, task_edits
 from .hf import router as hf_router
 from .novels import router as novel_router
 from .live import active_runs, take_over
@@ -163,6 +163,11 @@ def custom_steps(key: str, data: RunSteps):
 def stop_task(key: str):
     stop(task_for(key))
     return {"id": key}
+
+
+@app.delete("/api/tasks/{key}")
+def remove_task(key: str):
+    return delete_task(task_for(key))
 
 
 @app.get("/api/tasks/{key}/logs")

@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import shutil
 import re
 import subprocess
 import sys
@@ -193,6 +194,28 @@ def stop(task):
         job["stepStarted"] = None
     write_json(task.store / "job.json", job | {"status": "paused", "interrupted": True, "elapsedSeconds": round(elapsed, 2)})
     (task.store / "updated").touch()
+
+
+def delete_task(task):
+    from .live import active_runs
+    job = read(task.store / "job.json", {})
+    if job.get("status") == "running" or (not job and task.id in active_runs([task])):
+        stop(task)
+
+    images = ROOT / "runs/imagepipe"
+    targets = [(STORE, task.store), (ROOT / "runs/scriptpipe", task.script),
+               (images, images / task.id), *((images, path) for path in task.images),
+               (ROOT / "projects", task.package)]
+    removed = []
+    for base, path in targets:
+        if path is None or not path.is_dir():
+            continue
+        directory = path.resolve()
+        if base not in directory.parents or directory.is_relative_to(STORE / "_novels"):
+            continue
+        shutil.rmtree(path)
+        removed.append(relative(path))
+    return {"deleted": task.id, "removed": removed}
 
 
 def image_config(provider, settings):

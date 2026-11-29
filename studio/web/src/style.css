@@ -129,8 +129,9 @@ mark { background: #ffe9a8; color: #341f00; border-radius: 2px; }
 .stage-track i { flex: 1; }
 .stage-track .filled { background: #6188dd; }
 .bar-track i { background: #529b85; height: 100%; border-radius: 2px; }
-.task-body footer { margin-top: 17px; border-top: 1px solid var(--border); padding-top: 11px; justify-content: space-between; gap: 6px; }
+.task-body footer { margin-top: 17px; border-top: 1px solid var(--border); padding-top: 11px; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
 .task-body footer small { gap: 5px; font-family: var(--mono); font-size: 10px; }
+.delete-confirm { font-size: 12px; }
 .enter-task { color: #235bc7; font-weight: 600; font-size: 12px; }
 .enter-task:hover { text-decoration: underline; }
 .task-card.compact { grid-template-columns: minmax(66px, 25%) minmax(0, 1fr); }

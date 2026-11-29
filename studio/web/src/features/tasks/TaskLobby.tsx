@@ -10,6 +10,7 @@ import {
   Terminal,
 } from 'lucide-react'
 import PathCopy from '../../components/PathCopy'
+import DeleteTaskButton from './DeleteTaskButton'
 import type { DramaTask } from '../../types'
 import { formattedDate, stages } from '../../data/selectors'
 
@@ -66,7 +67,9 @@ function ProductionProgress({ task }: { task: DramaTask }) {
   )
 }
 
-export default function TaskLobby({ tasks, open }: { tasks: DramaTask[]; open: (id: string) => void }) {
+export default function TaskLobby({ tasks, open, deleteTask }: {
+  tasks: DramaTask[]; open: (id: string) => void; deleteTask: (id: string) => Promise<void>
+}) {
   return (
     <section className="page lobby">
       <header className="page-heading">
@@ -118,6 +121,7 @@ export default function TaskLobby({ tasks, open }: { tasks: DramaTask[]; open: (
                   <Clock3 size={13} />
                   {formattedDate(task.updatedAt)}
                 </small>
+                <DeleteTaskButton compact onDelete={() => deleteTask(task.id)} />
                 <button className="enter-task" onClick={() => open(task.id)}>
                   进入工作台
                   <ArrowUpRight size={15} />

@@ -7,6 +7,7 @@ import { stepNames } from '../../components/Steps'
 import PathCopy from '../../components/PathCopy'
 import HfUploadButton from '../../components/HfUploadButton'
 import BatchForm from './BatchForm'
+import DeleteTaskButton from './DeleteTaskButton'
 import RunSteps from './RunSteps'
 import ModelFields from '../settings/ModelFields'
 import StepCards from './StepCards'
@@ -38,7 +39,7 @@ function Logs({ id, running }: { id: string; running: boolean }) {
 
 type Navigate = (id: string, step?: number) => void
 
-function Console({ task, files, defaults, open, refresh }: { task: DramaTask; defaults: Settings; files: PromptTemplateFile[]; open: Navigate; refresh: () => Promise<void> }) {
+function Console({ task, files, defaults, open, refresh, onDelete }: { task: DramaTask; defaults: Settings; files: PromptTemplateFile[]; open: Navigate; refresh: () => Promise<void>; onDelete: () => Promise<void> }) {
   const [options, setOptions] = useState<TaskOptions>()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -86,6 +87,7 @@ function Console({ task, files, defaults, open, refresh }: { task: DramaTask; de
           <button className="btn small" disabled={busy} onClick={() => action('resume','pause')}>继续至下一个暂停点</button>
           <button className="btn small" disabled={busy} onClick={() => action('resume','all')}>跑完剩余全部</button></>}
       </>}
+      <DeleteTaskButton onDelete={onDelete} />
     </div>
     {(message || task.error) && <p className="notice" role="status">{message || task.error}</p>}
     {task.batch && <RunSteps id={task.id} running={running} refresh={refresh} />}
@@ -105,7 +107,7 @@ function Console({ task, files, defaults, open, refresh }: { task: DramaTask; de
   </article>
 }
 
-export default function AutomationPage({ data, open, refresh }: { data: StudioData; open: Navigate; refresh: () => Promise<void> }) {
+export default function AutomationPage({ data, open, refresh, deleteTask }: { data: StudioData; open: Navigate; refresh: () => Promise<void>; deleteTask: (id: string) => Promise<void> }) {
   const managed = data.tasks.filter(t => t.batch || t.external)
   const archived = data.tasks.filter(t => !t.batch && !t.external)
   const [page,setPage] = useState<'new'|'console'>(managed.length ? 'console' : 'new')
@@ -125,7 +127,13 @@ export default function AutomationPage({ data, open, refresh }: { data: StudioDa
     {page === 'console' && <section className="consoles">
       {managed.length > 0 && <label className="field console-select"><span>制作任务</span><select value={active?.id} onChange={e => select(e.target.value)}>
         {managed.map(t => <option key={t.id} value={t.id}>{t.title} · {t.id}</option>)}</select></label>}
-      {active && <Console key={active.id} task={active} defaults={data.settings} files={data.templates} open={open} refresh={refresh} />}
+      {active && <Console key={active.id} task={active} defaults={data.settings} files={data.templates} open={open} refresh={refresh}
+        onDelete={async () => {
+          await deleteTask(active.id)
+          const next = managed.find(t => t.id !== active.id)
+          select(next?.id ?? '')
+          if (!next) setPage('new')
+        }} />}
       {picked && <section className="panel archive-picker"><h3>接管历史任务</h3><div className="source-path">
         <select aria-label="历史任务" value={picked.id} onChange={e => selectArchive(e.target.value)}>{archived.map(t =>
           <option key={t.id} value={t.id}>{t.title} · {t.id} · {t.scriptStage}</option>)}</select>

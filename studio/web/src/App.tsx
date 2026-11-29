@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { provider } from './data/provider'
+import { request, taskPath } from './data/httpProvider'
 import type { OpenRecord, StudioData, TaskDetail, Trace } from './types'
 import AutomationPage from './features/tasks/AutomationPage'
 import TaskLobby, { engineNames } from './features/tasks/TaskLobby'
@@ -45,7 +46,22 @@ export default function App() {
   const [initialStep, setInitialStep] = useState<number>()
   const [versions, setVersions] = useState<Trace[]>([])
   const [revision, setRevision] = useState(0)
-  const refresh = async () => setData(await provider.load())
+  async function refresh(deletedId?: string) {
+    const snapshot = await provider.load()
+    setData(snapshot)
+    if (deletedId === taskId) {
+      setTaskId(snapshot.tasks.find(t => t.id !== deletedId)?.id ?? '')
+      setDetail(null)
+      setInspect(null)
+      setEpisode('season')
+      setInitialStep(undefined)
+    }
+  }
+  async function deleteTask(id: string) {
+    const { removed } = await request<{ removed: string[] }>(taskPath(id), 'DELETE')
+    await refresh(id)
+    setNotice(removed.length ? '任务工作目录已删除' : '此条目来自保留的原著或交付目录')
+  }
   function report(e: unknown) { setError(e instanceof Error ? e.message : String(e)) }
   useEffect(() => {
     provider.load().then(snapshot => {
@@ -185,8 +201,8 @@ export default function App() {
         </div>
       </aside>
       <main className="main">
-        {page === 'tasks' && <TaskLobby tasks={data.tasks} open={openTask} />}
-        {page === 'automation' && <AutomationPage data={data} refresh={refresh} open={openTask} />}
+        {page === 'tasks' && <TaskLobby tasks={data.tasks} open={openTask} deleteTask={deleteTask} />}
+        {page === 'automation' && <AutomationPage data={data} refresh={refresh} open={openTask} deleteTask={deleteTask} />}
         {error && <p className="error" role="alert">{error} <button className="text-button" onClick={() => setError('')}>关闭</button></p>}
         {page === 'workspace' && (detail?.task.id === taskId
           ? <Workspace initialStep={initialStep} key={taskId} detail={detail} selected={episode} setSelected={setEpisode} open={open} closeInspector={() => setInspect(null)} refresh={() => setRevision(v => v + 1)} />
