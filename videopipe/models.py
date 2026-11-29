@@ -80,6 +80,7 @@ class ASRConfig(InputModel):
     compute_type: str = "int8_float16"
     language: str | None = None
     timeout: float = Field(default=600, gt=0)
+    retry_mismatched_shots: int = Field(default=0, ge=0)
 
 
 class MediaConfig(InputModel):
@@ -112,7 +113,7 @@ class SubtitleConfig(InputModel):
 class ScriptConfig(InputModel):
     language: str = "Chinese"
     non_diegetic_music: str = "N/A"
-    on_screen_text: str = "Include story-relevant writing. Subtitles and watermarks follow the editor's delivery requirements."
+    on_screen_text: str = "Only render story-relevant physical text explicitly quoted in the scene. Do not add subtitles, captions, logos, or watermarks."
 
 
 class PipelineConfig(InputModel):

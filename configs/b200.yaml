@@ -31,6 +31,7 @@ asr:
   compute_type: int8_float16
   language: null
   timeout: 600
+  retry_mismatched_shots: 0  # Set to 1 to auto-reroll shots flagged by transcript comparison.
 media:
   width: 576
   height: 1024
@@ -47,7 +48,7 @@ subtitles:
 script:
   language: Chinese
   non_diegetic_music: N/A
-  on_screen_text: Include story-relevant writing. But do not generate subtitles.
+  on_screen_text: Only render story-relevant physical text explicitly quoted in the scene. Do not add subtitles, captions, logos, or watermarks.
 workers: 7
 max_attempts: 3
 human_approval: false

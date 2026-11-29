@@ -61,15 +61,18 @@ class Production:
         self.state.update(status="running", error=None)
         self.events.emit("run_started", generator=self.config.generator, reviewer=self.config.review.backend)
         self._save()
-        self._produce_clips()
-        if not all(record["status"] == "ready" for record in self.state["shots"].values()):
-            self.state["status"] = "needs_attention"
-            self._save()
-            return self.state
-        if not self.state.get("draft"):
-            self._assemble()
-        if not self.state.get("audio"):
-            self._process_audio()
+        while True:
+            self._produce_clips()
+            if not all(record["status"] == "ready" for record in self.state["shots"].values()):
+                self.state["status"] = "needs_attention"
+                self._save()
+                return self.state
+            if not self.state.get("draft"):
+                self._assemble()
+            if not self.state.get("audio"):
+                self._process_audio()
+            if not self._retry_mismatched_audio():
+                break
         if auto_approve or not self.config.human_approval:
             self.state["approval"] = {"time": now(), "method": "automatic"}
             return self._deliver()
@@ -316,6 +319,22 @@ class Production:
         self.events.emit("audio_reported", asr_status=transcript["status"], consistency=consistency,
                          subtitle_status=subtitles["status"])
         self._save()
+
+    def _retry_mismatched_audio(self) -> bool:
+        limit = self.config.asr.retry_mismatched_shots
+        used = self.state.get("audio_retry_rounds", 0)
+        consistency = self.state.get("audio", {}).get("consistency", {})
+        if limit <= used or consistency.get("matches") is not False:
+            return False
+        shot_ids = [sid for sid in consistency.get("affected_shot_ids", []) if sid in self.state["shots"]]
+        if not shot_ids:
+            return False
+        self.state["audio_retry_rounds"] = used + 1
+        self.events.emit("audio_retry_triggered", round=used + 1, shots=shot_ids)
+        self.retry(shot_ids, feedback="audio_consistency_mismatch", new_round=True)
+        self.state.update(status="running", error=None)
+        self._save()
+        return True
 
     def _deliver(self) -> dict:
         from .media import finalize, inspect_video

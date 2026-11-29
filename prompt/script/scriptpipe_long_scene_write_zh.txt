@@ -76,8 +76,8 @@
 ## shots[].duration
 
 * 用秒填写本片段请求时长，取正数且符合 brief.maximum_requested_duration_seconds。
-* 综合逐字对白的自然发声时间、动作和反应安排时长；同一片段可以有多轮对白，也可以只有动作。
-* 场景内容较多时增加片段承载。
+* 综合逐字对白的自然发声时间、动作和反应安排时长；语速随人物情绪快慢变化，同一片段可以有多轮对白，也可以只有动作。
+* 单镜包含多轮对白时，为说话人切换留出清晰的接话间隔，确保各轮台词依次完整说完、互不重叠；单镜难以清晰容纳时，优先在 brief.maximum_requested_duration_seconds 内拉长时长，或将连续发言拆到相邻片段。
 * 开场首个 shot 的时长在 scene.opening.duration_range_seconds 给出的上下限内选择。
 
 ## shots[].first_frame_prompt_en
@@ -93,6 +93,7 @@
 * 对白事件可以配合具体的表演动作。
 * 这里决定动作怎样呈现；剧情行为、信息与结果以被引用事件为依据，台词正文由 event_refs 交给程序。
 * 细节选择服务于这段戏的压力、情绪与转折。
+* 遵循 brief.on_screen_text 的画面文字策略；若本镜需要出现剧情内的文字、招牌、纸条或屏幕标签，直接在画面描述中用英文双引号保留原文（例如 A paper label reads "沈侧妃"），需要首帧可见时同步写入 first_frame_prompt_en。
 
 ## shots[].camera_en
 

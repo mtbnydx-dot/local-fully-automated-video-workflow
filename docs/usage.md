@@ -92,7 +92,7 @@ subtitles:
 script:
   language: Chinese
   non_diegetic_music: N/A
-  on_screen_text: Include story-relevant writing. Subtitles and watermarks follow the editor's delivery requirements.
+  on_screen_text: Only render story-relevant physical text explicitly quoted in the scene. Do not add subtitles, captions, logos, or watermarks.
 max_attempts: 3
 ```
 

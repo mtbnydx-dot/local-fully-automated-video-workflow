@@ -121,8 +121,10 @@ def _compile_prompt(shot: dict, season: dict, template: str, config: ScriptConfi
             dialogue_lines.append(
                 f"Turn {turn}: {identity} says: <d>[{language}]{text}</d> with natural synchronized lip movement during this turn."
             )
-    if dialogue_lines:
-        dialogue_lines.insert(0, "Perform the following dialogue turns in order, with the timing and interactions described in the scene.")
+    if len(dialogue_lines) > 1:
+        dialogue_lines.insert(0, "Perform the following dialogue turns strictly one after another, with a brief clean pause between speakers and no overlapping speech.")
+    elif dialogue_lines:
+        dialogue_lines.insert(0, "Perform the following dialogue turn with the timing and interactions described in the scene.")
     return template.format(
         style=season.get("render_style_en", season["style_en"]).strip(),
         subjects="\n".join(subject_lines) or "The visual description determines the composition and background cast.",

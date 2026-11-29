@@ -96,11 +96,11 @@ class VLLMReviewer:
         }
 
     def compare_transcript(self, dialogue: list[dict], transcript: dict, output_dir: Path) -> dict:
-        """A text-only advisory record. This result never approves or rejects generated media."""
+        """Compare expected dialogue against ASR text and map discrepancies back to shot IDs."""
         output_dir.mkdir(parents=True, exist_ok=True)
         if transcript.get("status") != "complete":
             result = {"available": False, "matches": None, "summary": "Transcript unavailable; script comparison skipped.",
-                      "differences": []}
+                      "differences": [], "affected_shot_ids": []}
             _write_json(output_dir / "result.json", result)
             return result
         request = {
@@ -118,11 +118,14 @@ class VLLMReviewer:
             decision = _TranscriptComparison.model_validate_json(
                 _completion_content(self._chat(request, output_dir)), strict=True
             )
-            result = {"available": True, **decision.model_dump()}
+            valid_order = list(dict.fromkeys(line["shot_id"] for line in dialogue if line.get("shot_id")))
+            flagged = set(decision.affected_shot_ids) if not decision.matches else set()
+            affected = [shot_id for shot_id in valid_order if shot_id in flagged]
+            result = {"available": True, **decision.model_dump(), "affected_shot_ids": affected}
         except (httpx.HTTPError, ValueError, RuntimeError, OSError) as error:
             (output_dir / "error.txt").write_text(str(error), encoding="utf-8")
             result = {"available": False, "matches": None, "summary": f"Script comparison unavailable: {error}",
-                      "differences": []}
+                      "differences": [], "affected_shot_ids": []}
         _write_json(output_dir / "result.json", result)
         return result
 
@@ -169,7 +172,7 @@ class CPUReviewer:
     def compare_transcript(self, dialogue: list[dict], transcript: dict, output_dir: Path) -> dict:
         output_dir.mkdir(parents=True, exist_ok=True)
         result = {"available": False, "matches": None, "summary": "No language model configured for script comparison.",
-                  "differences": []}
+                  "differences": [], "affected_shot_ids": []}
         _write_json(output_dir / "result.json", result)
         return result
 
@@ -179,6 +182,7 @@ class _TranscriptComparison(BaseModel):
     matches: bool
     summary: str
     differences: list[str] = Field(default_factory=list)
+    affected_shot_ids: list[str] = Field(default_factory=list)
 
 
 def _image_part(path: Path, max_size: int) -> dict:
