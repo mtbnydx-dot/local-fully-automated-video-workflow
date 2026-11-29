@@ -93,14 +93,15 @@ function advanceBatch(detail: TaskDetail, started: number) {
 }
 
 async function startTask(input: BatchInput) {
+  const episodeCount = input.episodeCount ?? 0
   let first = 1,
-    last = input.episodeCount
+    last = episodeCount
   if (input.episodes.trim()) {
     const range = /^(?:ep)?(\d+)(?:-(?:ep)?(\d+))?$/i.exec(input.episodes.trim())
     if (!range) throw new Error('集数范围可填写 ep01-ep02 或单集编号。')
     first = Number(range[1])
     last = Number(range[2] ?? range[1])
-    if (first < 1 || last < first || last > input.episodeCount) throw new Error('生图集数范围需在目标集数以内。')
+    if (first < 1 || last < first || (episodeCount && last > episodeCount)) throw new Error('生图集数范围需在目标集数以内。')
   }
   const imagesPlanned = !input.settings.script.stop_after
   const id = crypto.randomUUID()
@@ -109,7 +110,7 @@ async function startTask(input: BatchInput) {
     id,
     title: input.title,
     sourceFile: input.sourceFile,
-    episodeCount: input.episodeCount,
+    episodeCount,
     imageProvider: input.imageProvider,
     scriptStage: 'reading',
     status: 'running',
@@ -125,7 +126,7 @@ async function startTask(input: BatchInput) {
     imageRunDir: null,
     codexWorkersDir: null,
   }
-  const episodes: EpisodeArtifact[] = Array.from({ length: input.episodeCount }, (_, i) => ({
+  const episodes: EpisodeArtifact[] = Array.from({ length: episodeCount }, (_, i) => ({
     id: 'ep' + String(i + 1).padStart(2, '0'),
     title: '第 ' + (i + 1) + ' 集',
     synopsis: '',

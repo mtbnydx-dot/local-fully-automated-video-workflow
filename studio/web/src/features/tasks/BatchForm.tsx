@@ -24,7 +24,8 @@ export default function BatchForm({
     chapterFirst: 1,
     chapterLast: 10,
     seasonNumber: 1,
-    episodeCount: 6,
+    episodeCount: null,
+    scriptEpisodes: '',
     episodeMinutes: 2,
     imageProvider: 'codex',
     episodes: '',
@@ -119,13 +120,13 @@ export default function BatchForm({
                 />
               </Field>
             )}
-            <Field label="目标集数">
+            <Field label="整季目标集数">
               <input
-                required
                 type="number"
                 min={1}
+                placeholder="留空由模型分集"
                 value={input.episodeCount || ''}
-                onChange={(e) => set('episodeCount', Number(e.target.value))}
+                onChange={(e) => set('episodeCount', e.target.value ? Number(e.target.value) : null)}
               />
             </Field>
             <Field label="单集时长（分钟）">
@@ -137,6 +138,10 @@ export default function BatchForm({
                 value={input.episodeMinutes || ''}
                 onChange={(e) => set('episodeMinutes', Number(e.target.value))}
               />
+            </Field>
+            <Field label="剧本制作集数范围" wide>
+              <input placeholder="全部集数，或 ep01-ep10,ep15" value={input.scriptEpisodes ?? ''}
+                onChange={e => set('scriptEpisodes', e.target.value)} />
             </Field>
           </div>
           <details className="form-section">
@@ -165,7 +170,7 @@ export default function BatchForm({
             </div>
             <Field label="生图集数范围">
               <input
-                placeholder="全部集数，或 ep01-ep02"
+                placeholder="全部已导出剧集，或 ep01-ep10,ep15"
                 value={input.episodes}
                 onChange={(e) => set('episodes', e.target.value)}
               />

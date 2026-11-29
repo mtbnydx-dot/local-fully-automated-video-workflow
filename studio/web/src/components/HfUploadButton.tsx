@@ -16,14 +16,15 @@ export function HfUploadStatus({ upload }: { upload: HfUpload }) {
   </div>
 }
 
-function UploadDialog({ task, episode, close }: { task: DramaTask; episode?: string; close: () => void }) {
-  const ids = task.packageEpisodes ?? []
-  const fullRange = ids.length > 1 ? ids[0] + '-' + ids.at(-1) : ids[0] ?? ''
-  const [episodes, setEpisodes] = useState(episode || task.batch?.episodes || fullRange)
+type UploadTarget = { task: DramaTask; episode?: string; delivery?: string }
+
+function UploadDialog({ task, episode, delivery, close }: UploadTarget & { close: () => void }) {
+  const fullRange = task.packageRange ?? task.packageEpisodes?.join(',') ?? ''
+  const [episodes, setEpisodes] = useState(delivery ? task.job?.deliveryEpisodes?.join(',') ?? '' : episode || task.batch?.episodes || fullRange)
   const name = task.relPath?.startsWith('deliveries/') ? task.relPath.split('/').at(-1)! : task.id
   const range = episodes.trim() === fullRange ? '' : episodes.trim()
   const defaultId = range ? name + '_' + range : name
-  const [customId, setCustomId] = useState<string>()
+  const [customId, setCustomId] = useState(delivery?.split('/').at(-1))
   const [repo, setRepo] = useState('OneJz/SD111')
   const [overwrite, setOverwrite] = useState(false)
   const [latest, setLatest] = useState<HfUpload>()
@@ -77,8 +78,8 @@ function UploadDialog({ task, episode, close }: { task: DramaTask; episode?: str
   </Dialog>
 }
 
-export default function HfUploadButton({ task, episode }: { task: DramaTask; episode?: string }) {
+export default function HfUploadButton({ task, episode, delivery }: UploadTarget) {
   const [open, setOpen] = useState(false)
   return <><button type="button" className="btn small" onClick={() => setOpen(true)}><Upload />上传到 HF</button>
-    {open && <UploadDialog task={task} episode={episode} close={() => setOpen(false)} />}</>
+    {open && <UploadDialog task={task} episode={episode} delivery={delivery} close={() => setOpen(false)} />}</>
 }

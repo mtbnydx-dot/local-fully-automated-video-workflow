@@ -51,9 +51,10 @@ export interface BatchInput extends StepPlan {
   chapterFirst: number
   chapterLast: number
   seasonNumber: number
-  episodeCount: number
+  episodeCount?: number | null
   episodeMinutes: number
   imageProvider: ImageEngine
+  scriptEpisodes?: string
   episodes: string
   settings: Settings
 }
@@ -63,11 +64,14 @@ export interface DramaTask {
   sourceFile: string
   episodeCount: number
   packageEpisodes?: string[]
+  packageRange?: string
+  frameRange?: string
+  plannedEpisodes?: number
   scriptStage: ScriptStage
   imageProvider: ImageEngine | 'qwen'
   relPath?: string
   steps?: StepProgress[]
-  job?: { completedSteps?: number[]; currentStep?: number; completedStep?: number; targetStep?: number; elapsedSeconds?: number; segmentStarted?: number; interrupted?: boolean }
+  job?: { completedSteps?: number[]; currentStep?: number; completedStep?: number; targetStep?: number; elapsedSeconds?: number; segmentStarted?: number; interrupted?: boolean; delivery?: string; deliveryEpisodes?: string[] }
   external?: { pid: number; step: number; elapsedSeconds: number }
   sharedAssetProgress: Progress
   firstFrameProgress: Progress

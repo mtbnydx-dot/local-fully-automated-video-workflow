@@ -1,14 +1,18 @@
 """Background uploads of episode deliveries to a Hugging Face dataset."""
 import time
 import traceback
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from imagepipe.models import ImageConfig
 from imagepipe.plan import compile_plan
-from scriptpipe.batch import export_batch, parse_episode_range
-from scripts.hf_packages import DEFAULT_REPO, push_package, task_name
+from scriptpipe.batch import export_batch, format_episode_range, parse_episode_range
+from scripts.hf_packages import DEFAULT_REPO, inspect_package, push_package, task_name, write_archive
 from .catalog import task_for
 from .files import ROOT, now, read, relative, write_json
 from .jobs import launch
@@ -46,6 +50,20 @@ def uploads(key: str):
     return read(task_for(key).store / "hf_uploads.json", [])
 
 
+@router.get("/delivery-download")
+def download_delivery(key: str):
+    job = read(task_for(key).store / "job.json", {})
+    if not job.get("delivery"):
+        raise HTTPException(404, "本任务尚未导出独立剧本包")
+    source = ROOT / job["delivery"]
+    _, links = inspect_package(source)
+    temporary = TemporaryDirectory()
+    path = Path(temporary.name) / (source.name + ".tar")
+    write_archive(path, source, source.name, links)
+    return FileResponse(path, media_type="application/x-tar", filename=path.name,
+                        background=BackgroundTask(temporary.cleanup))
+
+
 @router.post("/hf-upload", status_code=202)
 def upload_task(key: str, data: TaskUploadRequest = TaskUploadRequest()):
     task = task_for(key)
@@ -61,7 +79,7 @@ def upload_task(key: str, data: TaskUploadRequest = TaskUploadRequest()):
     independent = task.package.is_relative_to(deliveries)
     name = task.package.name if independent else key
     if episodes != available:
-        name += "_" + (episodes[0] if len(episodes) == 1 else f"{episodes[0]}-{episodes[-1]}")
+        name += "_" + format_episode_range(episodes)
     upload = upload_record(data, name)
     output = task.package if independent and episodes == available else deliveries / upload["taskId"]
     if output == task.package and episodes != available:

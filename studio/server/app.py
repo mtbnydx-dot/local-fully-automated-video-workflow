@@ -11,12 +11,12 @@ from pydantic import BaseModel
 from .artifacts import detail
 from .catalog import discover, summary, task_for
 from .files import IMAGE_EXTENSIONS, TEXT_EXTENSIONS, ROOT, STORE, browse, project_file, relative, save_template, templates, thumbnail, write_json
-from .jobs import image_config, resume, save_edits, start_batch, stop, task_edits
+from .jobs import image_config, resume, save_edits, start_batch, start_steps, stop, task_edits
 from .hf import router as hf_router
 from .live import active_runs, take_over
 from .records import call_index
 from .rewrites import router as rewrite_router
-from .schema import Batch, Edit, Resume, Settings, TaskEdits, settings
+from .schema import Batch, Edit, Resume, RunSteps, Settings, TaskEdits, settings
 from .trials import codex_status, image_trial, last_trial, script_trial
 from .scripts import current_payload
 from .versions import adopt, rerun_nodes, start_revision
@@ -148,6 +148,12 @@ def continue_task(key: str, data: Resume):
 @app.post("/api/tasks/{key}/takeover")
 def takeover_task(key: str):
     take_over(task_for(key))
+    return {"id": key}
+
+
+@app.post("/api/tasks/{key}/run-steps", status_code=202)
+def custom_steps(key: str, data: RunSteps):
+    start_steps(task_for(key), data)
     return {"id": key}
 
 

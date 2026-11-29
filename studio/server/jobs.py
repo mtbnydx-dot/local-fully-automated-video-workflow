@@ -10,11 +10,12 @@ from pathlib import Path
 
 from dataclasses import asdict
 from imagepipe.cli import _load_config
+from imagepipe.delivery import copy_asset
 from imagepipe.models import ImageConfig, ImageTask
 from imagepipe.plan import compile_plan
-from scriptpipe.batch import parse_episode_range
+from scriptpipe.batch import export_batch, format_episode_range, parse_episode_range
 from .files import ROOT, STORE, TEXT_EXTENSIONS, manifest, now, project_file, read, relative, template_paths, text_file, write_json
-from .schema import Batch, TaskEdits, step_settings, step_prompts
+from .schema import Batch, RunSteps, TaskEdits, step_settings, step_prompts
 from .steps import SCRIPT_STEPS, archived_step, completed_steps, remaining_steps, image_step
 
 
@@ -25,10 +26,11 @@ def launch(directory, *args):
 
 
 def start_batch(batch: Batch):
-    if batch.episodes:
-        selected = parse_episode_range(batch.episodes)
-        if int(selected[-1][2:]) > batch.episodeCount:
-            raise ValueError("生图集数超出本季范围")
+    for label, value in (("剧本", batch.scriptEpisodes), ("生图", batch.episodes)):
+        if value:
+            selected = parse_episode_range(value)
+            if batch.episodeCount and int(selected[-1][2:]) > batch.episodeCount:
+                raise ValueError(f"{label}集数超出本季范围")
     if batch.scope == "chapters" and batch.chapterLast < batch.chapterFirst:
         raise ValueError("结束章需大于等于起始章")
     validate_edits(batch, batch.imageProvider)
@@ -131,10 +133,32 @@ def resume_segment(directory, batch, job, mode, target=None):
             target = next((n for n in pending if n in batch["pauseSteps"]), target)
     if target < pending[0]:
         raise ValueError("所选终点已完成或已跳过")
+    start_segment(directory, job, "batch", pending[0], target)
+
+
+def start_segment(directory, job, mode, first, target):
     write_json(directory / "job.json", job | {"status": "running", "targetStep": target, "phase": "",
-               "segmentStarted": time.time(), "stepStarted": None, "currentStep": pending[0], "error": None})
-    process = launch(directory, "batch", directory.name)
+               "segmentStarted": time.time(), "stepStarted": None, "currentStep": first, "error": None})
+    process = launch(directory, mode, directory.name)
     (directory / "worker.pid").write_text(str(process.pid))
+
+
+def start_steps(task, data: RunSteps):
+    steps = sorted(set(data.steps))
+    ids = parse_episode_range(data.episodes) if data.episodes else None
+    name = data.deliveryName.strip()
+    if name and (Path(name).name != name or name in (".", "..")):
+        raise ValueError("交付包名称须为 deliveries 下的一级目录名")
+    job = saved_job(task)
+    if not job:
+        from .live import take_over
+        take_over(task)
+        job = saved_job(task)
+    if job["status"] == "running":
+        raise ValueError("请先暂停当前执行")
+    job["customRun"] = {"steps": steps, "episodes": data.episodes, "episodeIds": ids,
+                        "exportDelivery": data.exportDelivery, "deliveryName": name}
+    start_segment(task.store, job, "steps", steps[0], steps[-1])
 
 
 def resume(task, mode, target=None):
@@ -239,8 +263,10 @@ def run_script(task, data, target, script, prompts, temperature):
         args = iter(saved["scriptArgs"])
         command = [sys.executable, "-m", "scriptpipe"]
         for arg in args:
-            if arg in {"--model", "--reasoning-effort", "--max-tokens", "--concurrency", "--temperature", "--review-reasoning-effort", "--long-review", "--stop-after", "--notes", "--prompt-overrides"}:
-                next(args)
+            option, equals, _ = arg.partition("=")
+            if option in {"--model", "--reasoning-effort", "--max-tokens", "--concurrency", "--temperature", "--review-reasoning-effort", "--long-review", "--stop-after", "--notes", "--prompt-overrides", "--only-episodes"}:
+                if not equals:
+                    next(args)
             else:
                 command.append(arg)
     else:
@@ -260,6 +286,8 @@ def run_script(task, data, target, script, prompts, temperature):
     command += ["--model", script.model, "--reasoning-effort", script.reasoning_effort, "--max-tokens", str(script.max_tokens),
                 "--concurrency", str(script.concurrency), "--long-review", script.long_review]
     command += ["--stop-after", SCRIPT_STEPS[target - 1]]
+    if target >= 3 and data.scriptEpisodes:
+        command += ["--only-episodes", data.scriptEpisodes]
     if temperature is not None:
         command += ["--temperature", str(temperature)]
     if (task.store / "notes.md").exists():
@@ -282,44 +310,106 @@ def run_image_layer(package, plan, chosen, config, run, codex):
             if ref not in needed:
                 needed.add(ref)
                 stack.append(ref)
+    copies = [c for c in plan.copies if c.asset_id in needed]
+    if all(Path(tasks[aid].target_path).is_file() for aid in needed):
+        copy_missing_references(copies, config.asset_copy_mode == "hardlink")
+        print(f"复用 {len(needed)} 张已落盘图片", flush=True)
+        return
     write_json(run / "tasks.json", {"package_root": str(package), "config": config.model_dump(),
         "tasks": [asdict(t) for t in plan.tasks if t.asset_id in needed],
-        "copies": [asdict(c) for c in plan.copies if c.asset_id in needed]})
+        "copies": [asdict(c) for c in copies]})
     run_images([sys.executable, "-m", "imagepipe", "resume", str(run)], run, codex)
 
 
-def run_batch(task):
+def copy_missing_references(copies, hardlink=False):
+    for item in copies:
+        target = Path(item.target_path)
+        if not target.is_file():
+            copy_asset(Path(item.source_path), target, hardlink=hardlink)
+
+
+def run_batch(task, *, custom=False):
     saved = read(task.store / "batch.json")
     data = Batch.model_validate(saved | saved_plan(saved))
     job_file = task.store / "job.json"
     job = read(job_file)
     finished = completed_steps(job, data.skippedSteps)
-    for step in remaining_steps(job, saved_plan(saved)):
-        if step > job["targetStep"]:
-            break
+    request = job["customRun"] if custom else None
+    if request:
+        data.scriptEpisodes = request["episodes"]
+        episodes = request["episodeIds"]
+        selected = request["steps"]
+        script_steps = [s for s in selected if s <= 7]
+        steps = script_steps[-1:] + [s for s in selected if s >= 8]
+        review = 6 in selected
+    else:
+        episodes = parse_episode_range(data.episodes) if data.episodes else None
+        steps = [s for s in remaining_steps(job, saved_plan(saved)) if s <= job["targetStep"]]
+        review = 6 not in data.skippedSteps
+    for step in steps:
         started = time.time()
         job.update(phase="scriptpipe" if step <= 7 else "imagepipe", currentStep=step, stepStarted=started, interrupted=False)
         write_json(job_file, job)
+        scope = (data.scriptEpisodes or "全季") if step in range(3, 8) else "全季"
+        if step >= 8:
+            scope = format_episode_range(episodes or []) or "全部已导出集"
+        print(f"Step {step} · {scope}", flush=True)
         edits = saved.get("stepConfigs", {}).get(str(step), {})
         provider, config = step_settings(saved, step, data.settings)
         prompts = step_prompts(task, step)
         if step <= 7:
-            config.script.long_review = "off" if 6 in data.skippedSteps else "report"
+            if request:
+                for n in script_steps:
+                    prompts.update(saved.get("stepConfigs", {}).get(str(n), {}).get("prompts", {}))
+            config.script.long_review = "report" if review else "off"
             run_script(task, data, step, config.script, prompts, edits.get("temperature"))
         else:
-            image = image_config(provider, config)
-            episodes = parse_episode_range(data.episodes) if data.episodes else None
-            plan = compile_plan(task.package, image, episodes, prompt_overrides=prompts)
-            slots = {s["asset_id"]: s for s in task.slots}
-            chosen = {t.asset_id for t in plan.tasks if image_step(slots[t.asset_id], t.reference_ids, slots) == step}
-            run = ROOT / "runs/imagepipe" / task.id / provider / f"step{step:02d}"
-            run_image_layer(task.package, plan, chosen, image, run, config.codex if provider == "codex" else None)
-        finished.add(step)
+            selected_ids = episodes or exported_episodes(task)
+            render_step(task, step, selected_ids, provider, config, prompts, custom)
+        # A run on a subset leaves the original batch's resume cursor available for other episodes.
+        done = script_steps if custom and step <= 7 else [step]
+        finished.update(n for n in done if not custom or not episodes or n <= 2)
         times = job.setdefault("stepSeconds", {})
         times[str(step)] = round(times.get(str(step), 0) + time.time() - started, 2)
-        job.update(completedSteps=sorted(finished), completedStep=max(finished), stepStarted=None)
+        job.update(completedSteps=sorted(finished), completedStep=max(finished, default=0), stepStarted=None)
+        write_json(job_file, job)
+    if request and request["exportDelivery"]:
+        export_selected(task, job, episodes, request["deliveryName"])
         write_json(job_file, job)
     return "paused" if remaining_steps(job, saved_plan(saved)) else "complete"
+
+
+def exported_episodes(task):
+    return [e["id"] for e in manifest(task.package / "overview.json").get("episodes", [])]
+
+
+def render_step(task, step, episodes, provider, config, prompts, custom):
+    image = image_config(provider, config)
+    plan = compile_plan(task.package, image, episodes, prompt_overrides=prompts)
+    slots = {s["asset_id"]: s for s in task.slots}
+    chosen = {t.asset_id for t in plan.tasks if image_step(slots[t.asset_id], t.reference_ids, slots) == step}
+    # Each custom selection has its own imagepipe state; generated PNGs are shared in the project.
+    layer = f"step{step:02d}" + (f"-{time.time_ns()}" if custom else "")
+    run = ROOT / "runs/imagepipe" / task.id / provider / layer
+    run_image_layer(task.package, plan, chosen, image, run, config.codex if provider == "codex" else None)
+
+
+def export_selected(task, job, episodes, name):
+    available = exported_episodes(task)
+    selected = episodes or available
+    if not available or set(selected) - set(available):
+        print("交付包待导出：请先完成目标集的 Step 7 剧本导出", flush=True)
+        return
+    plan = compile_plan(task.package, ImageConfig(), selected)
+    missing = [item.asset_id for item in plan.tasks if not Path(item.target_path).is_file()]
+    if missing:
+        print(f"交付包待导出：目标集缺少 {len(missing)} 张图，首个缺图为 {missing[0]}", flush=True)
+        return
+    output = ROOT / "deliveries" / (name or f"{task.id}_{format_episode_range(selected)}")
+    copy_missing_references(plan.copies)
+    export_batch(task.package, output, selected, [t.asset_id for t in plan.tasks])
+    job.update(delivery=relative(output), deliveryEpisodes=selected)
+    print(f"独立剧本包已导出 · {relative(output)}", flush=True)
 
 
 def single_image(directory, package, node, prompt, paths, config, codex=None):

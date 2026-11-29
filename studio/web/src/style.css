@@ -510,6 +510,8 @@ td small { display: block; font-size: 10px; }
 .task-console + .task-console { margin-top: 12px; }
 .task-console > header { display: flex; gap: 10px; justify-content: space-between; align-items: start; }
 .console-metrics, .console-actions { margin: 8px 0; }
+.console-coverage { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.custom-step-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
 .task-console .step-strip { grid-template-columns: repeat(6,minmax(0,1fr)); }
 .task-console .step-cell { padding: 4px; }
 .task-console .step-cell strong { font-size: 11px; }

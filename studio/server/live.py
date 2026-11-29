@@ -4,6 +4,7 @@ import signal
 from pathlib import Path
 import subprocess
 
+from scriptpipe.batch import format_episode_range
 from .catalog import summary
 from .files import ROOT, now, read, relative, write_json
 from .steps import archived_step
@@ -79,12 +80,13 @@ def take_over(task, live=None):
         elif args[0] == "resume":
             chosen = read(cwd / args[1] / "batch.json", {}).get("episode_ids", [])
             if chosen:
-                episodes = f"{chosen[0]}-{chosen[-1]}"
+                episodes = format_episode_range(chosen)
     data = Batch(title=info["title"], sourceFile=info["sourceFile"] or info["relPath"],
                  scope="chapters" if reading.get("chapters") else "book" if reading.get("whole_book_season") else "window",
                  chapterFirst=chapters[0], chapterLast=chapters[1], seasonNumber=reading.get("whole_book_season") or 1,
-                 episodeCount=info["episodeCount"] or 1, episodeMinutes=(brief.get("target_episode_duration_seconds") or 60)/60,
+                 episodeCount=info["episodeCount"] or None, episodeMinutes=(brief.get("target_episode_duration_seconds") or 60)/60,
                  imageProvider="gpt" if info["imageProvider"] == "gpt" else "codex", settings=options,
+                 scriptEpisodes=args[args.index("--only-episodes") + 1] if "--only-episodes" in args else "",
                  episodes=episodes, skippedSteps=[6] if options.script.long_review == "off" else [])
     task.store.mkdir(parents=True, exist_ok=True)
     write_json(task.store / "batch.json", data.model_dump(exclude={"notes", "prompts", "sourceText"}, exclude_none=True) |

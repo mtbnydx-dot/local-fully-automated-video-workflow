@@ -7,6 +7,7 @@ import { stepNames } from '../../components/Steps'
 import PathCopy from '../../components/PathCopy'
 import HfUploadButton from '../../components/HfUploadButton'
 import BatchForm from './BatchForm'
+import RunSteps from './RunSteps'
 import ModelFields from '../settings/ModelFields'
 import StepCards from './StepCards'
 import { TaskStatus } from './TaskLobby'
@@ -70,10 +71,13 @@ function Console({ task, files, defaults, open, refresh }: { task: DramaTask; de
     <header><div><div className="heading-line"><h2>{task.title}</h2><TaskStatus status={task.status} /></div>
       <PathCopy path={task.sourceFile || task.relPath} show /></div>
       <button className="btn small" onClick={() => open(task.id)}>进入工作台 <ArrowUpRight size={14} /></button></header>
+    <p className="console-coverage">整季规划 {task.plannedEpisodes ?? 0} 集 · 剧本已导出 {task.packageRange || '0 集'} · 首帧已齐 {task.frameRange || '0 集'}</p>
     <p className="console-metrics">{task.status === 'paused' ? (job.interrupted ? '已暂停于 ' : '已停靠在 ') : ''}Step {current} · {stepNames[current - 1] ?? '准备中'}　/　{Math.floor(elapsed / 60)} 分 {elapsed % 60} 秒
       {task.status === 'paused' && '　请检查产物后继续'}</p>
     <div className="console-actions">
-      <HfUploadButton task={task} />
+      {job.delivery && <><PathCopy path={job.delivery} show />
+        <a className="btn small" href={'/api/' + base + '/delivery-download'} download>下载交付包</a></>}
+      <HfUploadButton task={task} delivery={job.delivery} />
       {running && <button className="btn small" disabled={busy} onClick={() => action('stop')}><Pause /> 暂停任务</button>}
       {options && !running && <>
         <button className="btn small" disabled={busy} onClick={() => action('options')}><Save /> 保存本任务设置</button>
@@ -84,6 +88,7 @@ function Console({ task, files, defaults, open, refresh }: { task: DramaTask; de
       </>}
     </div>
     {(message || task.error) && <p className="notice" role="status">{message || task.error}</p>}
+    {task.batch && <RunSteps id={task.id} running={running} refresh={refresh} />}
     <details className="form-section"><summary><Terminal size={15} /> 运行日志</summary><Logs id={task.id} running={running} /></details>
     {task.external && <StepCards plan={{}} update={() => {}} settings={defaults} provider={task.imageProvider === 'gpt' ? 'gpt' : 'codex'}
       files={files} prompts={{}} changePrompts={() => {}} progress={task.steps} running open={n => open(task.id,n)} />}

@@ -121,9 +121,10 @@ class Batch(StepPlan):
     chapterFirst: int = Field(ge=1)
     chapterLast: int = Field(ge=1)
     seasonNumber: int = Field(ge=1)
-    episodeCount: int = Field(ge=1)
+    episodeCount: int | None = Field(default=None, ge=1)
     episodeMinutes: float = Field(gt=0)
     imageProvider: Literal["codex", "gpt"]
+    scriptEpisodes: str = ""
     episodes: str = ""
     settings: Settings
 
@@ -154,6 +155,13 @@ class TaskEdits(StepPlan):
 class Resume(BaseModel):
     stopAt: StepNumber | None = None
     mode: Literal["next", "pause", "all"] = "pause"
+
+
+class RunSteps(BaseModel):
+    steps: list[StepNumber] = Field(min_length=1)
+    episodes: str = ""
+    exportDelivery: bool = False
+    deliveryName: str = ""
 
 
 class ScriptTrial(BaseModel):

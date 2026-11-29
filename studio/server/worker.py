@@ -28,12 +28,12 @@ def main():
                                stdout=log, stderr=subprocess.STDOUT)
         return
     started = time.monotonic()
-    batch = mode == "batch"
+    batch = mode in ("batch", "steps")
     directory = task.store if batch else task.revisions / rest[0] / rest[1]
     status_file = directory / ("job.json" if batch else "record.json")
     try:
         if batch:
-            status = run_batch(task)
+            status = run_batch(task, custom=mode == "steps")
         else:
             record = read(status_file)
             if record["status"] == "pending":
