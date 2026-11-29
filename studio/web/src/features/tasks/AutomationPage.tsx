@@ -5,6 +5,7 @@ import { provider } from '../../data/provider'
 import { request, taskPath } from '../../data/httpProvider'
 import { stepNames } from '../../components/Steps'
 import PathCopy from '../../components/PathCopy'
+import HfUploadButton from '../../components/HfUploadButton'
 import BatchForm from './BatchForm'
 import ModelFields from '../settings/ModelFields'
 import StepCards from './StepCards'
@@ -72,6 +73,7 @@ function Console({ task, files, defaults, open, refresh }: { task: DramaTask; de
     <p className="console-metrics">{task.status === 'paused' ? (job.interrupted ? '已暂停于 ' : '已停靠在 ') : ''}Step {current} · {stepNames[current - 1] ?? '准备中'}　/　{Math.floor(elapsed / 60)} 分 {elapsed % 60} 秒
       {task.status === 'paused' && '　请检查产物后继续'}</p>
     <div className="console-actions">
+      <HfUploadButton task={task} />
       {running && <button className="btn small" disabled={busy} onClick={() => action('stop')}><Pause /> 暂停任务</button>}
       {options && !running && <>
         <button className="btn small" disabled={busy} onClick={() => action('options')}><Save /> 保存本任务设置</button>

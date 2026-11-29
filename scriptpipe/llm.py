@@ -30,20 +30,22 @@ def write_json(path: Path, value: Any) -> None:
 
 def load_key(env_path: Path, key_name: str = DEFAULT_KEY_NAME) -> str:
     """Read the selected key without executing the dotenv file."""
-    key = os.environ.get(key_name, "").strip()
-    if not key and env_path.exists():
+    key = os.environ.get(key_name, "").strip() or env_file_value(env_path, key_name)
+    if not key:
+        raise ValueError(f"{key_name} is missing from the environment or the selected .env file")
+    return key
+
+
+def env_file_value(env_path: Path, key_name: str) -> str:
+    if env_path.exists():
         for line in env_path.read_text(encoding="utf-8-sig").splitlines():
             match = re.match(r"^\s*(?:export\s+)?" + re.escape(key_name) + r"\s*=\s*(.*?)\s*$", line)
             if match:
                 value = match.group(1)
                 if value[:1] in {"'", '"'} and value[-1:] == value[:1]:
-                    key = value[1:-1]
-                else:
-                    key = value.split(" #", 1)[0].strip()
-                break
-    if not key:
-        raise ValueError(f"{key_name} is missing from the environment or the selected .env file")
-    return key
+                    return value[1:-1]
+                return value.split(" #", 1)[0].strip()
+    return ""
 
 
 def parse_json(content: str) -> dict:

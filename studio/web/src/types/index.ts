@@ -62,6 +62,7 @@ export interface DramaTask {
   title: string
   sourceFile: string
   episodeCount: number
+  packageEpisodes?: string[]
   scriptStage: ScriptStage
   imageProvider: ImageEngine | 'qwen'
   relPath?: string
@@ -84,6 +85,14 @@ export interface DramaTask {
   coverMedia?: MediaRef[]
   scopeLabel: string
   batch?: BatchInput
+}
+export interface HfUpload {
+  status: 'running' | 'complete' | 'failed'
+  taskId: string
+  repo: string
+  url: string | null
+  error: string | null
+  updatedAt: string
 }
 export interface Character {
   id: string

@@ -9,9 +9,10 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .artifacts import detail
-from .catalog import discover, summary
+from .catalog import discover, summary, task_for
 from .files import IMAGE_EXTENSIONS, TEXT_EXTENSIONS, ROOT, STORE, browse, project_file, relative, save_template, templates, thumbnail, write_json
 from .jobs import image_config, resume, save_edits, start_batch, stop, task_edits
+from .hf import router as hf_router
 from .live import active_runs, take_over
 from .records import call_index
 from .rewrites import router as rewrite_router
@@ -23,17 +24,11 @@ from .versions import adopt, rerun_nodes, start_revision
 app = FastAPI(title="DramaFlow Studio")
 app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=3)
 app.include_router(rewrite_router)
+app.include_router(hf_router)
 app.get("/api/dry-run/last")(last_trial)
 app.post("/api/dry-run/script")(script_trial)
 app.post("/api/dry-run/image")(image_trial)
 app.post("/api/dry-run/codex/check")(codex_status)
-
-
-def task_for(key):
-    task = discover().get(key)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-    return task
 
 
 def bad_input(request, exc):

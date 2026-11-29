@@ -2,6 +2,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from .steps import SCRIPT_STEPS, archived_step, progress
 from .files import ROOT, STORE, iso, manifest, media, relative
 
@@ -107,6 +109,13 @@ def discover():
     return result
 
 
+def task_for(key):
+    task = discover().get(key)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    return task
+
+
 def summary(task, index=None, live=None):
     run = task.script_state
     batch = manifest(task.store / "batch.json")
@@ -147,7 +156,8 @@ def summary(task, index=None, live=None):
         status = "running"
     return dict(steps=steps, external=live, id=task.id, title=batch.get("title") or season.get("title") or head.get("title") or task.id,
                 sourceFile=relative(recorded_path(source)) if source else "", relPath=relative(task.package if task.package.exists() else task.work),
-                exportPaths=[relative(p) for p in task.exports], job=job, episodeCount=len(season.get("episodes", [])) or batch.get("episodeCount", 0),
+                exportPaths=[relative(p) for p in task.exports], packageEpisodes=[e["id"] for e in head.get("episodes", [])],
+                job=job, episodeCount=len(season.get("episodes", [])) or batch.get("episodeCount", 0),
                 scriptStage=stage, imageProvider=provider, status=status, error=job.get("error") or run.get("error"),
                 phase=job.get("phase", ""), logline=season.get("logline", ""), covers=[c["thumbUrl"] for c in covers], coverMedia=covers,
                 scriptModel=run.get("model") or batch.get("settings", {}).get("script", {}).get("model", ""),

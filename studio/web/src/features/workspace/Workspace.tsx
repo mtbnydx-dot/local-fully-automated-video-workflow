@@ -3,6 +3,7 @@ import { ArrowUpRight, Columns3, Film, Layers3, ListTree, Play, ScrollText } fro
 import type { OpenRecord, TaskDetail } from '../../types'
 import { StepStrip, stepNames } from '../../components/Steps'
 import PathCopy from '../../components/PathCopy'
+import HfUploadButton from '../../components/HfUploadButton'
 import { request, taskPath } from '../../data/httpProvider'
 import { kinds, statuses } from '../../data/selectors'
 import { TaskStatus } from '../tasks/TaskLobby'
@@ -55,7 +56,8 @@ export default function Workspace({ initialStep, detail, open, closeInspector, s
   return <section className="page workspace"><header className="page-heading"><div>
     <div className="heading-line"><h1>{task.title}</h1><TaskStatus status={task.status} /><PathCopy path={task.relPath} /></div>
     <p><Film size={15} />{task.scopeLabel} · {task.episodeCount} 集<span className="separator">/</span>{ep?.title ?? '整季工作台'}</p>
-    </div>{task.batch && task.status === 'paused' && <button className="btn primary" disabled={busy} onClick={next}><Play />继续执行下一步</button>}</header>
+    </div><div className="console-actions"><HfUploadButton task={task} episode={ep?.id} />
+      {task.batch && task.status === 'paused' && <button className="btn primary" disabled={busy} onClick={next}><Play />继续执行下一步</button>}</div></header>
     <nav className="episode-strip" aria-label="集数切换">
       <button className={selected === 'season' ? 'active' : ''} onClick={() => selectEpisode('season')}><Layers3 size={16} />季级总览</button>
       {detail.episodes.map(e => <button key={e.id} title={e.title} className={selected === e.id ? 'active' : ''} onClick={() => selectEpisode(e.id)}>

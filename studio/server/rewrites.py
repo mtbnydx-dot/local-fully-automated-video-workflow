@@ -420,9 +420,9 @@ def delivery(task, ep, rid):
 
 @router.post("/rewrites/{rid}/archive")
 def archive(key: str, ep: str, rid: str):
-    folder, job, output = delivery(episode_task(key, ep), ep, rid)
+    folder, _, output = delivery(episode_task(key, ep), ep, rid)
     path = Path(shutil.make_archive(str(output), "gztar", root_dir=output.parent, base_dir=output.name))
-    write_json(folder / "job.json", job | {"archive": relative(path)})
+    write_json(folder / "job.json", read(folder / "job.json") | {"archive": relative(path)})
     return {"path": relative(path)}
 
 
@@ -436,7 +436,7 @@ def replace_file(source, destination):
 @router.post("/rewrites/{rid}/sync")
 def sync(key: str, ep: str, rid: str):
     task = episode_task(key, ep)
-    folder, job, output = delivery(task, ep, rid)
+    folder, _, output = delivery(task, ep, rid)
     package = task.package
     episode = Path("episodes") / ep
     for filename in ("storyboard.json", "script.md", "package.json", "image_slots.json"):
@@ -465,6 +465,6 @@ def sync(key: str, ep: str, rid: str):
     write_json(package / "overview.json", overview)
     scripts = [f"# {overview['title']} · 全季剧本", *(text_file(package / e["path"] / "script.md") for e in overview["episodes"])]
     (package / "screenplay.md").write_text("\n\n---\n\n".join(scripts), encoding="utf-8")
-    write_json(folder / "job.json", job | {"syncedAt": now()})
+    write_json(folder / "job.json", read(folder / "job.json") | {"syncedAt": now()})
     (task.store / "updated").touch()
     return {"path": relative(package / episode)}

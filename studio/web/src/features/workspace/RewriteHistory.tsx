@@ -3,14 +3,15 @@ import { request } from '../../data/httpProvider'
 import { DiffView } from '../../components/DiffView'
 import { ImagePreview } from '../../components/Media'
 import PathCopy from '../../components/PathCopy'
+import { HfUploadStatus } from '../../components/HfUploadButton'
 import { Field } from '../settings/ModelFields'
 import { shotEvents, shotStory } from '../../data/selectors'
-import type { MediaRef, NativeShot, RewriteShot } from '../../types'
+import type { HfUpload, MediaRef, NativeShot, RewriteShot } from '../../types'
 
 const labels = { running_script:'LLM 正在改写', paused_after_script:'待人工确认', running_images:'Codex CLI 生图中',
   packaging:'正在导出', complete:'已交付', failed:'失败' }
 interface Job { id:string; episode:string; status:keyof typeof labels; scope:string; notes:string; shotIds:string[]
-  startedAt:string; elapsedSeconds:number; segmentStarted?:number; output:string; error?:string; archive?:string; syncedAt?:string }
+  startedAt:string; elapsedSeconds:number; segmentStarted?:number; output:string; error?:string; archive?:string; syncedAt?:string; hfUpload?:HfUpload }
 interface Result { job:Job; workPath:string; log:string; traces:string[]; changes:string[]; summary:unknown
   before:RewriteShot[]; after:RewriteShot[]; h3Overrides?:Record<string,string>; files:string[]; command?:string
   sharedImages?:{before:MediaRef;after:MediaRef}[] }
@@ -67,7 +68,7 @@ export default function RewriteHistory({base,initial}:{base:string;initial:strin
         if(!active)return
         setResult(value)
         setJobs(list=>[value.job,...list.filter(j=>j.id!==rid)].sort((a,b)=>b.id.localeCompare(a.id)))
-        if(value.job.segmentStarted)timer=setTimeout(load,2200)
+        if(value.job.segmentStarted || value.job.hfUpload?.status==='running')timer=setTimeout(load,2200)
       }catch(e){if(active)setMessage((e as Error).message)}
     }
     void load()
@@ -98,11 +99,14 @@ export default function RewriteHistory({base,initial}:{base:string;initial:strin
       {job.status==='complete' && <div className="delivery-box"><h3>独立单集剧本包</h3><PathCopy path={job.output} show />
         <div className="run-command"><code>{r.command}</code><button className="text-button" onClick={()=>navigator.clipboard.writeText(r.command!)}>复制命令</button></div>
         <div className="console-actions"><button className="btn small" disabled={busy} onClick={()=>act('archive')}>{busy?'处理中…':'打包为 .tar.gz'}</button>
+          <button className="btn small" disabled={busy || job.hfUpload?.status==='running'} onClick={()=>act('hf-upload')}>
+            {job.hfUpload?.status==='running'?'上传中…':'上传到 HF'}</button>
           {job.archive && <PathCopy path={job.archive} show />}
           {!syncing && <button className="btn small" disabled={busy} onClick={()=>setSyncing(true)}>同步回写到原主项目包</button>}
           {syncing && <><span>将覆盖原包本集文本与本次重画图片。</span><button className="btn small primary" disabled={busy} onClick={()=>act('sync')}>确认回写本集</button>
             <button className="text-button" onClick={()=>setSyncing(false)}>取消</button></>}
-          {job.syncedAt && <small>已回写 · {new Date(job.syncedAt).toLocaleString('zh-CN')}</small>}</div></div>}
+          {job.syncedAt && <small>已回写 · {new Date(job.syncedAt).toLocaleString('zh-CN')}</small>}</div>
+        {job.hfUpload && <HfUploadStatus upload={job.hfUpload} />}</div>}
       {!!r.summary && <p className="rewrite-summary">{typeof r.summary==='string' ? r.summary : JSON.stringify(r.summary,null,2)}</p>}
       {r.after.length>0 && <><label className="field"><span>逐镜改写对照</span><select value={selected} onChange={e=>selectShot(e.target.value)}>
         {r.after.map(s=><option value={s.id} key={s.id}>{s.id} · {s.scene}{r.changes.includes(s.id)?' · 有改动':''}</option>)}</select></label>

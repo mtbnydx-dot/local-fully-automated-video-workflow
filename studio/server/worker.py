@@ -11,6 +11,10 @@ from .versions import generate
 def main():
     mode, key, *rest = sys.argv[1:]
     task = discover()[key]
+    if mode in ("hf-upload", "hf-rewrite"):
+        from .hf import run_upload
+        run_upload(task, mode, *rest)
+        return
     if mode == "rewrite":
         from .rewrites import run_rewrite
         run_rewrite(task, *rest)
