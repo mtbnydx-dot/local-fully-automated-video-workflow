@@ -47,7 +47,7 @@ export default function StepCards({ plan, update, settings, provider, files, pro
         const baseline = settings[group]
         const paused = pauseSteps.includes(n), skipped = skippedSteps.includes(n)
         const row = progress?.find(s => s.number === n)
-        const state = skipped ? '已跳过' : row ? states[row.status === 'skipped' ? 'pending' : row.status] : paused ? '暂停点' : '将执行'
+        const state = row ? states[row.status] : skipped ? '已跳过' : paused ? '暂停点' : '将执行'
         const count = step.templates.filter(path => path in (override.prompts ?? {}) || path in prompts).length
         const config = effective[group]
         const model = n === 7 ? '本地 H3 编译' : config.model
@@ -60,7 +60,7 @@ export default function StepCards({ plan, update, settings, provider, files, pro
           <div className="plan-row"><div className="plan-identity"><small>STEP {String(n).padStart(2,'0')}</small>
             {open ? <button type="button" className="step-link" onClick={() => open(n)}>{step.name} <ArrowUpRight size={13} /></button> : <strong>{step.name}</strong>}
             <span>{step.output}</span></div>
-            <div className="plan-state"><b className={'tag ' + (skipped ? 'skipped' : row?.status ?? '')}>{state}</b>
+            <div className="plan-state"><b className={'tag ' + (row?.status ?? (skipped ? 'skipped' : ''))}>{state}</b>
               {row && <small>{row.done}/{row.total} · {secs == null ? '—' : Math.round(secs) + ' 秒'}</small>}</div></div>
           <div className="step-settings"><code>{model}</code><small>{details}</small><small>{count ? count + ' 项 Prompt 覆盖' : '继承 Prompt'}</small></div>
           <div className="plan-actions">

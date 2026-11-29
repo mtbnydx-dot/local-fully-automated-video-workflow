@@ -38,7 +38,6 @@ class CallIndex:
         self.names = {item["id"]: item.get("name") or item["id"] for group in ("characters", "props", "locations")
                       for item in task.season.get(group, [])}
         self._script_calls()
-        self.expected_scenes = 0
         self._local_artifacts()
         for run in task.images:
             self._image_calls(run)
@@ -160,10 +159,6 @@ class CallIndex:
                 scenes = [p.stem for p in sorted((task.work / "scenes" / eid).glob("*.json"))]
             if not scenes and draft.exists():
                 scenes = list(dict.fromkeys(s["scene_id"] for s in manifest(draft).get("shots", []) if s.get("scene_id")))
-            if (plan := script_path(task, eid + "_plan")).is_file():
-                self.expected_scenes += len(manifest(plan).get("scenes", []))
-            else:
-                self.expected_scenes += len(scenes)
             for sid in scenes:
                 if sid not in self.active:
                     path = script_path(task, sid)

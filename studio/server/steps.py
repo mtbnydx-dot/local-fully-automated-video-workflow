@@ -1,7 +1,6 @@
 import re
 import time
 from datetime import datetime
-from scriptpipe.batch import parse_episode_range
 from .files import manifest
 
 SCRIPT_STEPS = ("reading", "season", "openings", "plans", "drafts", "review", "exported")
@@ -99,24 +98,9 @@ def remaining_steps(job, plan):
 
 
 def progress(task, index, ready, job):
-    totals = [0] * 12
-    done = [0] * 12
-    count = len(task.season.get("episodes", []))
+    done, totals = artifact_counts(task, index, ready)
     spans = {}
     batch = manifest(task.store / "batch.json")
-    selected = None
-    if batch.get("episodes"):
-        episodes = set(parse_episode_range(batch["episodes"]))
-        selected = {aid for aid, slot in index.slots.items() if slot.get("episode_id") in episodes}
-        for eid in episodes:
-            local = manifest(task.package / "episodes" / eid / "image_slots.json")
-            selected.update(s["source_asset_id"] for s in local.get("slots", []) if "source_asset_id" in s)
-        stack = list(selected)
-        while stack:
-            for ref in index.dependencies.get(stack.pop(), []):
-                if ref in index.slots and ref not in selected:
-                    selected.add(ref)
-                    stack.append(ref)
     for node, key in index.active.items():
         row = index.rows[key]
         step = index.image_steps.get(node, row["step"])
@@ -125,28 +109,18 @@ def progress(task, index, ready, job):
             end = start + row["elapsedSeconds"]
             first, last = spans.get(step, (start, end))
             spans[step] = min(start, first), max(end, last)
-        if node in index.slots:
-            if selected is not None and node not in selected:
-                continue
-            totals[step] += 1
-            done[step] += node in ready
-        elif row["origin"] != "reconstructed" or row["status"] != "pending":
-            totals[step] += 1
-            done[step] += row["status"] in ("retry", "success")
-    for step in (3, 4):
-        totals[step] = max(count, totals[step])
-    totals[5] = max(totals[5], index.expected_scenes + count)
     skipped = batch.get("skippedSteps", [6] if batch.get("settings", {}).get("script", {}).get("long_review") == "off" else [])
-    finished = completed_steps(job, skipped)
     current = job.get("currentStep", 0)
     result = []
     for i in range(1, 12):
-        if i in skipped:
-            status = "skipped"
-        elif i == current and job.get("status") in ("paused", "running", "failed"):
+        if i == current and job.get("status") in ("running", "failed"):
             status = job["status"]
-        elif i in finished or (not job and done[i] and done[i] == totals[i]):
+        elif totals[i] and done[i] == totals[i]:
             status = "done"
+        elif i == current and job.get("status") == "paused":
+            status = "paused"
+        elif i in skipped and not done[i]:
+            status = "skipped"
         else:
             status = "partial" if done[i] else "pending"
         seconds = job.get("stepSeconds", {}).get(str(i))
@@ -156,3 +130,29 @@ def progress(task, index, ready, job):
             seconds = (seconds or 0) + time.time() - job["stepStarted"]
         result.append({"number": i, "done": done[i], "total": totals[i], "status": status, "elapsedSeconds": seconds})
     return result
+
+
+def artifact_counts(task, index, ready):
+    episodes = {ep["id"] for ep in task.season.get("episodes", [])}
+    work = task.work
+    exported = {ep["id"] for ep in manifest(task.package / "overview.json").get("episodes", [])
+                if (task.package / ep["package"]).is_file()}
+    totals = [0, 1, 1, *([len(episodes)] * 5), 0, 0, 0, 0]
+    done = [0] * 12
+    done[1] = int((work / "reading/scope.json").is_file() or
+                  (bool(episodes) and (work / "source.paragraphs.json").is_file()))
+    done[2] = int(bool(episodes))
+    for step, folder in [(3, "openings"), (4, "plans"), (5, "drafts")]:
+        present = {path.stem for path in (work / folder).glob("ep*.json")}
+        if step == 5:
+            present.update(ep for ep in exported if (task.package / "episodes" / ep / "storyboard.json").is_file())
+        done[step] = len(episodes & present)
+    quality = manifest(work / "quality.json") or manifest(task.package / "quality.json")
+    reviewed = {path.stem.split("_")[0] for path in (work / "reviews").glob("ep*_*.json")}
+    reviewed.update(row["episode_id"] for row in quality.get("episode_reviews", []))
+    done[6] = len(episodes & reviewed)
+    done[7] = len(episodes & exported)
+    for asset, step in index.image_steps.items():
+        totals[step] += 1
+        done[step] += asset in ready
+    return done, totals

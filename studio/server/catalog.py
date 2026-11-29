@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import HTTPException
+from scriptpipe.batch import format_episode_range
 
 from .steps import SCRIPT_STEPS, archived_step, progress
 from .files import ROOT, STORE, iso, manifest, media, relative
@@ -126,6 +127,10 @@ def summary(task, index=None, live=None):
     shared = [s for s in slots if s.get("purpose") != "first_frame"]
     frames = [s for s in slots if s.get("purpose") == "first_frame"]
     ready = {s["asset_id"] for s in slots if (task.package / s["path"]).is_file()}
+    exported = [e["id"] for e in head.get("episodes", []) if (task.package / e["package"]).is_file()]
+    frame_episodes = {s["episode_id"] for s in frames}
+    incomplete = {s["episode_id"] for s in frames if s["asset_id"] not in ready}
+    complete_frames = frame_episodes - incomplete
     source = batch.get("sourceFile") or run.get("source", "")
     stage = SCRIPT_STEPS[max(archived_step(task), 1) - 1]
     image = task.images[-1] if task.images else None
@@ -156,8 +161,10 @@ def summary(task, index=None, live=None):
         status = "running"
     return dict(steps=steps, external=live, id=task.id, title=batch.get("title") or season.get("title") or head.get("title") or task.id,
                 sourceFile=relative(recorded_path(source)) if source else "", relPath=relative(task.package if task.package.exists() else task.work),
-                exportPaths=[relative(p) for p in task.exports], packageEpisodes=[e["id"] for e in head.get("episodes", [])],
-                job=job, episodeCount=len(season.get("episodes", [])) or batch.get("episodeCount", 0),
+                exportPaths=[relative(p) for p in task.exports], packageEpisodes=exported, packageRange=format_episode_range(exported),
+                frameRange=format_episode_range([ep for ep in exported if ep in complete_frames]),
+                plannedEpisodes=len(season.get("episodes", [])),
+                job=job, episodeCount=len(season.get("episodes", [])) or batch.get("episodeCount") or 0,
                 scriptStage=stage, imageProvider=provider, status=status, error=job.get("error") or run.get("error"),
                 phase=job.get("phase", ""), logline=season.get("logline", ""), covers=[c["thumbUrl"] for c in covers], coverMedia=covers,
                 scriptModel=run.get("model") or batch.get("settings", {}).get("script", {}).get("model", ""),
