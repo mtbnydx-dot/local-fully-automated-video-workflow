@@ -124,6 +124,10 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
              "started_at": datetime.now(timezone.utc).isoformat()}
     stage_season = next((p for p in (out / "season.json", delivery / "season.json") if p.is_file()), None)
     saved_season = read_json(stage_season) if stage_season else None
+    cached_stage = stop_after == "season" and saved_season is not None
+    if saved_season and stop_after in ("openings", "plans"):
+        cached_stage = all((out / stop_after / (p["id"] + ".json")).is_file()
+                           for p in selected_outlines(saved_season, only_episodes))
     needs_drafts = stop_after not in ("reading", "season", "openings", "plans")
 
     def draft_path(eid):
@@ -138,10 +142,15 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
     resume_stage = from_cache and stop_after in ("drafts", "review", "exported")
     if previous and not resume_stage:
         legacy_scope_change = "reading" not in previous and (chapters or whole_book_season)
-        if (previous.get("source") != state["source"] or previous.get("brief") != brief
+        same_brief = previous.get("brief") == brief
+        if cached_stage:
+            # Legacy runs store additional creative-brief fields; a cached text stage only needs its original scope.
+            same_brief = all(previous.get("brief", {}).get(k) == brief[k]
+                             for k in ("episode_count", "target_episode_duration_seconds"))
+        if (previous.get("source") != state["source"] or not same_brief
                 or previous.get("reading", reading) != reading or legacy_scope_change):
             raise ValueError("Use a new output directory for a different source, prompt schema or duration plan")
-    if resume_stage and previous:
+    if (resume_stage or cached_stage) and previous:
         for field in ("brief", "reading", "source"):
             if field in previous:
                 state[field] = previous[field]
@@ -194,12 +203,12 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
     async def author():
         season_path = out / "season.json"
         scope_path = out / "reading/scope.json"
-        if season_path.exists():
+        if saved_season and (out / "source.paragraphs.json").is_file():
             paragraphs = read_json(out / "source.paragraphs.json")
             bounds = read_json(scope_path)["source_range"] if scope_path.exists() else [1, len(paragraphs)]
             if pause("reading"):
                 return None
-            season = read_json(season_path)
+            season = saved_season
         else:
             planning_input = {"brief": {key: brief[key] for key in (
                 "episode_count", "target_episode_duration_seconds", "target_season_duration_seconds", "dialogue_language")},
@@ -327,6 +336,12 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
         return episodes
 
     try:
+        if cached_stage:
+            if not (out / "season.json").is_file():
+                write_json(out / "season.json", saved_season)
+            state["episode_count"] = len(saved_season["episodes"])
+            pause(stop_after)
+            return state
         if from_cache:
             season = saved_season
             detail = []
