@@ -5,7 +5,6 @@ import shutil
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
-from queue import Queue
 
 from .inputs import load_config, load_package, snapshot_inputs, validate_plan
 from .models import PipelineConfig, ScriptPackage, Shot
@@ -22,6 +21,7 @@ class Production:
             raise ValueError("This run uses the old workflow. Keep it with dev-jz; create a new run for this workflow.")
         self.events = Events(self.root)
         self.generators, self.reviewer = self._backends()
+        self._generator_stages: list[str | None] = [None] * len(self.generators)
 
     @classmethod
     def create(cls, package: ScriptPackage, config: PipelineConfig, run_dir: Path):
@@ -111,31 +111,41 @@ class Production:
         self._save()
 
     def _produce_clips(self) -> None:
-        generation_jobs, review_jobs = self._pending_jobs()
+        generate_jobs, upscale_jobs, review_jobs = self._pending_jobs()
         futures = {}
+        busy_generators: set[int] = set()
         with ThreadPoolExecutor(max_workers=self.config.workers) as gpu_pool, \
                 ThreadPoolExecutor(max_workers=self.config.review.workers) as review_pool:
-            while generation_jobs or review_jobs or futures:
-                gpu_busy = sum(stage != "review" for stage, _, _ in futures.values())
-                while generation_jobs and gpu_busy < self.config.workers:
-                    stage, shot, take = generation_jobs.popleft()
-                    if stage == "generate" and take is None:
-                        take = self._new_take(shot)
+            while generate_jobs or upscale_jobs or review_jobs or futures:
+                gpu_busy = sum(stage != "review" for stage, _, _, _ in futures.values())
+                while (generate_jobs or upscale_jobs) and gpu_busy < self.config.workers:
+                    if generate_jobs:
+                        stage = "generate"
+                        shot, take = generate_jobs.popleft()
+                        if take is None:
+                            take = self._new_take(shot)
+                    else:
+                        stage = "upscale"
+                        shot, take = upscale_jobs.popleft()
+                    slot = self._acquire_generator(busy_generators, stage)
+                    generator = self.generators[slot] if slot is not None else None
                     operation = self._generate if stage == "generate" else self._upscale
-                    futures[gpu_pool.submit(operation, shot, take)] = (stage, shot, take)
+                    futures[gpu_pool.submit(operation, shot, take, generator)] = (stage, shot, take, slot)
                     gpu_busy += 1
-                review_busy = sum(stage == "review" for stage, _, _ in futures.values())
+                review_busy = sum(stage == "review" for stage, _, _, _ in futures.values())
                 while review_jobs and review_busy < self.config.review.workers:
                     shot, take = review_jobs.popleft()
                     take["status"] = "reviewing"
                     self._save()
-                    futures[review_pool.submit(self._review, shot, take)] = ("review", shot, take)
+                    futures[review_pool.submit(self._review, shot, take)] = ("review", shot, take, None)
                     review_busy += 1
                 if not futures:
                     break
                 completed, _ = wait(futures, return_when=FIRST_COMPLETED)
                 for future in completed:
-                    stage, shot, take = futures.pop(future)
+                    stage, shot, take, slot = futures.pop(future)
+                    if slot is not None:
+                        busy_generators.remove(slot)
                     record = self.state["shots"][shot.id]
                     try:
                         result = future.result()
@@ -147,11 +157,11 @@ class Production:
                         self.events.emit("job_failed", shot=shot.id, take=take["id"], stage=stage, error=str(exc))
                         if stage == "generate" and not isinstance(exc, TimeoutError):
                             if record["budget_used"] < self.config.max_attempts:
-                                generation_jobs.append(("generate", shot, None))
+                                generate_jobs.append((shot, None))
                             else:
                                 self._select_random(shot, "budget_exhausted")
                                 if record.get("selection"):
-                                    generation_jobs.appendleft(("upscale", shot, self._selected_take(record)))
+                                    upscale_jobs.append((shot, self._selected_take(record)))
                         self._save()
                         continue
                     if stage == "generate":
@@ -169,36 +179,49 @@ class Production:
                             self._select_random(shot, "budget_exhausted")
                         else:
                             record["status"] = "pending"
-                            generation_jobs.append(("generate", shot, None))
+                            generate_jobs.append((shot, None))
                         if record.get("selection"):
-                            selected = self._selected_take(record)
-                            generation_jobs.appendleft(("upscale", shot, selected))
+                            upscale_jobs.append((shot, self._selected_take(record)))
                     else:
                         record.update(status="ready", clip=result["clip"], duration=result["duration"], error=None)
                     self._save()
 
     def _pending_jobs(self):
-        generation_jobs, review_jobs = deque(), deque()
+        generate_jobs, upscale_jobs, review_jobs = deque(), deque(), deque()
         for shot in self.package.shots:
             record = self.state["shots"][shot.id]
             if record["status"] == "ready":
                 continue
             if record.get("selection"):
-                generation_jobs.append(("upscale", shot, self._selected_take(record)))
+                upscale_jobs.append((shot, self._selected_take(record)))
                 continue
             current = [take for take in record["takes"] if take["round"] == record["round"]]
             last = current[-1] if current else None
             if last and last["status"] == "generating":
-                generation_jobs.append(("generate", shot, last))
+                generate_jobs.append((shot, last))
             elif last and last["status"] in {"generated", "reviewing"}:
                 review_jobs.append((shot, last))
             elif record["budget_used"] < self.config.max_attempts:
-                generation_jobs.append(("generate", shot, None))
+                generate_jobs.append((shot, None))
             else:
                 self._select_random(shot, "budget_exhausted")
                 if record.get("selection"):
-                    generation_jobs.append(("upscale", shot, self._selected_take(record)))
-        return generation_jobs, review_jobs
+                    upscale_jobs.append((shot, self._selected_take(record)))
+        return generate_jobs, upscale_jobs, review_jobs
+
+    def _acquire_generator(self, busy: set[int], stage: str) -> int | None:
+        if stage == "upscale" and self.config.media.upscale != "comfyui":
+            return None
+        idle = [index for index in range(len(self.generators)) if index not in busy]
+        # Prefer a GPU already warm with the same workflow to avoid ComfyUI model cache eviction.
+        slot = min(idle, key=lambda index: (
+            0 if self._generator_stages[index] == stage else
+            1 if self._generator_stages[index] is None else 2,
+            index,
+        ))
+        busy.add(slot)
+        self._generator_stages[slot] = stage
+        return slot
 
     def _new_take(self, shot: Shot) -> dict:
         record = self.state["shots"][shot.id]
@@ -213,20 +236,16 @@ class Production:
         self._save()
         return take
 
-    def _generate(self, shot: Shot, take: dict) -> str:
+    def _generate(self, shot: Shot, take: dict, generator) -> str:
         from .media import inspect_video
 
         folder = self._take_folder(shot, take)
         folder.mkdir(parents=True, exist_ok=True)
         current = shot.model_copy(update={"seed": take["seed"]})
         write_json(folder / "shot.json", current.model_dump(mode="json"))
-        generator = self.generators.get()
-        try:
-            with self.events.stage("generate", shot=shot.id, take=take["id"], seed=take["seed"]):
-                source = generator.generate(current, folder, attempt=take["id"])
-                inspect_video(source)
-        finally:
-            self.generators.put(generator)
+        with self.events.stage("generate", shot=shot.id, take=take["id"], seed=take["seed"]):
+            source = generator.generate(current, folder, attempt=take["id"])
+            inspect_video(source)
         return str(source.relative_to(self.root))
 
     def _review(self, shot: Shot, take: dict):
@@ -268,18 +287,14 @@ class Production:
         return self.config.media.model_copy(update={"upscale": "none", "width": self.config.media.width * factor,
                                                     "height": self.config.media.height * factor})
 
-    def _upscale(self, shot: Shot, take: dict) -> dict:
+    def _upscale(self, shot: Shot, take: dict, generator) -> dict:
         from .media import inspect_video, normalize_clip
 
         folder = self._take_folder(shot, take)
         source = self.root / take["source"]
         with self.events.stage("upscale", shot=shot.id, take=take["id"]):
             if self.config.media.upscale == "comfyui":
-                generator = self.generators.get()
-                try:
-                    source = generator.upscale(source, folder / "upscale", factor=self.config.media.upscale_factor)
-                finally:
-                    self.generators.put(generator)
+                source = generator.upscale(source, folder / "upscale", factor=self.config.media.upscale_factor)
             clip = normalize_clip(source, folder / "clip.mp4", config=self._output_config())
         info = inspect_video(clip)
         return {"clip": str(clip.relative_to(self.root)), "duration": info.duration}
@@ -369,14 +384,11 @@ class Production:
         from .backends.cpu import CPUGenerator
         from .backends.review import CPUReviewer, VLLMReviewer
 
-        generators = Queue()
         if self.config.generator == "cpu":
-            for _ in range(self.config.workers):
-                generators.put(CPUGenerator())
+            generators = [CPUGenerator() for _ in range(self.config.workers)]
         else:
             from .backends.comfyui import ComfyGenerator
-            for url in self.config.comfyui.urls:
-                generators.put(ComfyGenerator(self.config.comfyui, url=url))
+            generators = [ComfyGenerator(self.config.comfyui, url=url) for url in self.config.comfyui.urls]
         reviewer_type = CPUReviewer if self.config.review.backend == "cpu" else VLLMReviewer
         reviewer = reviewer_type(self.config.review, script=self.package.script.read_text(encoding="utf-8"))
         return generators, reviewer

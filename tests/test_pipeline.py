@@ -1,7 +1,10 @@
 import json
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -9,6 +12,55 @@ from videopipe.inputs import load_package
 from videopipe.media import inspect_video, run_ffmpeg
 from videopipe.models import PipelineConfig, SubtitleConfig
 from videopipe.pipeline import Production
+
+
+class FakeComfyHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, value, status=200):
+        data = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/upload/image":
+            self.reply({"name": "uploaded.bin", "subfolder": "", "type": "input"})
+        elif self.path == "/prompt":
+            graph = json.loads(body)["prompt"]
+            stage = "upscale" if any(node["class_type"] == "UpscaleModelLoader" for node in graph.values()) else "generate"
+            with self.server.lock:
+                self.server.counter += 1
+                prompt_id = f"job-{self.server.counter}"
+                self.server.stages.append(stage)
+                gate = self.server.generate_gate if stage == "generate" and self.server.counter == 2 else None
+            if gate is not None:
+                gate.wait(timeout=5)
+            self.reply({"prompt_id": prompt_id, "node_errors": {}})
+        else:
+            self.reply({}, 404)
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        if route.path.startswith("/history/"):
+            prompt_id = route.path.rsplit("/", 1)[-1]
+            self.reply({prompt_id: {
+                "status": {"status_str": "success", "completed": True},
+                "outputs": {"save": {"images": [{"filename": f"{prompt_id}.mp4", "subfolder": "", "type": "output"}]}},
+            }})
+        elif route.path == "/view":
+            data = self.server.video
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.reply({}, 404)
 
 
 class PipelineTests(unittest.TestCase):
@@ -77,6 +129,92 @@ class PipelineTests(unittest.TestCase):
                 if line.startswith("Dialogue:")]
         self.assertGreater(len(cues), 1)
         self.assertTrue(all(len(cue.split(r"\N")) <= 3 and cue.endswith(("，", "？", "。")) for cue in cues))
+
+    def _start_fake_comfy(self, video_bytes: bytes, *, generate_gate: threading.Event | None = None):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeComfyHandler)
+        server.lock = threading.Lock()
+        server.counter = 0
+        server.stages = []
+        server.video = video_bytes
+        server.generate_gate = generate_gate
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server, f"http://127.0.0.1:{server.server_port}"
+
+    def test_generate_and_retries_run_before_upscales_without_switching_back(self):
+        sample = self.root / "sample.mp4"
+        run_ffmpeg([
+            "-loglevel", "error", "-f", "lavfi", "-i", "color=c=teal:s=96x64:r=24",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.25",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(sample),
+        ])
+        video_bytes = sample.read_bytes()
+        first_reviews_done = threading.Event()
+        servers, urls = zip(*(self._start_fake_comfy(video_bytes, generate_gate=first_reviews_done) for _ in range(2)))
+        manifest = self.root / "four-shots.json"
+        manifest.write_text(json.dumps({"title": "Batch order", "script": "script.md", "shots": [
+            {"id": f"s{i}", "prompt": f"A blue cup, shot {i}", "reference_images": ["reference.png"],
+             "width": 96, "height": 64, "duration": 0.25, "fps": 24}
+            for i in range(1, 5)
+        ]}))
+        config = PipelineConfig.model_validate({
+            "generator": "comfyui", "workers": 2, "human_approval": False,
+            "comfyui": {"urls": list(urls), "poll_interval": 0.01, "timeout": 10},
+            "review": {"backend": "cpu", "sample_frames": 2, "reject_once": ["s1"]},
+            "asr": {"enabled": False},
+            "media": {"width": 96, "height": 64, "upscale": "comfyui", "upscale_factor": 2},
+        })
+        production = Production.create(load_package(manifest), config, self.root / "comfy-run")
+        save = production._save
+
+        def release_after_first_reviews():
+            save()
+            shots = production.state["shots"]
+            if (shots["s1"]["takes"] and shots["s1"]["takes"][0]["status"] == "reviewed"
+                    and shots["s2"].get("selection")):
+                first_reviews_done.set()
+
+        production._save = release_after_first_reviews
+        state = production.run()
+        self.assertTrue(first_reviews_done.is_set())
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual(state["shots"]["s1"]["attempts"], 2)
+        events = [json.loads(line) for line in (self.root / "comfy-run/events.jsonl").read_text().splitlines()]
+        started = [(e["stage"], e["shot"], e["take"]) for e in events
+                   if e["event"] == "stage_started" and e["stage"] in {"generate", "upscale"}]
+        first_upscale = next(i for i, (stage, _, _) in enumerate(started) if stage == "upscale")
+        expected_generates = {("generate", f"s{i}", 1) for i in range(1, 5)} | {("generate", "s1", 2)}
+        self.assertEqual(set(started[:first_upscale]), expected_generates)
+        for server in servers:
+            # Each GPU transitions from generate to upscale at most once, never flipping back to generate.
+            switches_back = sum(1 for a, b in zip(server.stages, server.stages[1:])
+                                if a == "upscale" and b == "generate")
+            self.assertEqual(switches_back, 0, server.stages)
+
+    def test_generator_affinity_prefers_warm_same_stage_then_unused_then_switch(self):
+        config = PipelineConfig.model_validate({
+            "generator": "comfyui", "workers": 3, "human_approval": False,
+            "comfyui": {"urls": ["http://127.0.0.1:8188", "http://127.0.0.1:8189", "http://127.0.0.1:8190"]},
+            "review": {"backend": "cpu", "sample_frames": 2},
+            "asr": {"enabled": False},
+            "media": {"width": 96, "height": 64, "upscale": "comfyui", "upscale_factor": 2},
+        })
+        for shot in self.package.shots:
+            shot.width, shot.height = 96, 64
+        production = Production.create(self.package, config, self.root / "affinity-run")
+        self.addCleanup(production.events.close)
+        production._generator_stages = ["upscale", "generate", None]
+        busy: set[int] = set()
+        # Warm matching GPU (slot 1) is selected before unused GPU (slot 2) or opposite-stage GPU (slot 0).
+        self.assertEqual(production._acquire_generator(busy, "generate"), 1)
+        self.assertEqual(production._acquire_generator(busy, "generate"), 2)
+        self.assertEqual(production._acquire_generator(busy, "upscale"), 0)
+        busy.clear()
+        self.assertEqual(production._acquire_generator(busy, "upscale"), 0)
+        self.assertEqual(production._acquire_generator(busy, "generate"), 1)
 
 
 if __name__ == "__main__":
