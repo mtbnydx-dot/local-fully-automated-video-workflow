@@ -13,13 +13,28 @@ from .llm import write_json
 
 
 def parse_episode_range(value: str) -> list[str]:
-    match = re.fullmatch(r"(?:ep)?(\d+)(?:-(?:ep)?(\d+))?", value.strip())
-    if not match:
-        raise argparse.ArgumentTypeError("Use an episode or inclusive range, e.g. ep01-ep10 or 11-20")
-    start, end = int(match[1]), int(match[2] or match[1])
-    if start < 1 or end < start:
-        raise argparse.ArgumentTypeError("Episode numbers must be positive and the range ascending")
-    return [f"ep{number:02}" for number in range(start, end + 1)]
+    numbers = set()
+    for part in value.split(","):
+        match = re.fullmatch(r"(?:ep)?(\d+)(?:-(?:ep)?(\d+))?", part.strip())
+        if not match:
+            raise argparse.ArgumentTypeError("Use episodes or inclusive ranges, e.g. ep01-ep10,ep15,21-30")
+        start, end = int(match[1]), int(match[2] or match[1])
+        if start < 1 or end < start:
+            raise argparse.ArgumentTypeError("Episode numbers must be positive and the range ascending")
+        numbers.update(range(start, end + 1))
+    return [f"ep{number:02}" for number in sorted(numbers)]
+
+
+def format_episode_range(episode_ids: list[str]) -> str:
+    if any(not re.fullmatch(r"ep\d+", eid) for eid in episode_ids):
+        return ",".join(episode_ids)
+    ranges = []
+    for n in sorted({int(eid[2:]) for eid in episode_ids}):
+        if ranges and ranges[-1][1] + 1 == n:
+            ranges[-1] = ranges[-1][0], n
+        else:
+            ranges.append((n, n))
+    return ",".join(f"ep{a:02}" if a == b else f"ep{a:02}-ep{b:02}" for a, b in ranges)
 
 
 def export_batch(package: Path, output: Path, episode_ids: list[str], asset_ids: list[str], *,
@@ -45,7 +60,8 @@ def export_batch(package: Path, output: Path, episode_ids: list[str], asset_ids:
     for name in ("season.json", "season_bible.md", "quality.json"):
         if (package / name).is_file():
             shutil.copy2(package / name, output / name)
-    scripts = [f"# {overview['title']} · {episode_ids[0]}–{episode_ids[-1]}", ""]
+    selection = format_episode_range(episode_ids)
+    scripts = [f"# {overview['title']} · {selection}", ""]
     for episode in episodes:
         relative_dir = Path(episode["package"]).parent
         shutil.copytree(package / relative_dir, output / relative_dir, dirs_exist_ok=True, copy_function=copy_file)
@@ -78,7 +94,7 @@ def export_batch(package: Path, output: Path, episode_ids: list[str], asset_ids:
     write_json(output / "overview.json", summary)
     (output / "screenplay.md").write_text("\n\n---\n\n".join(scripts), encoding="utf-8")
     (output / "README.md").write_text(
-        f"# {overview['title']} · {episode_ids[0]}–{episode_ids[-1]} 剧本包\n\n"
+        f"# {overview['title']} · {selection} 剧本包\n\n"
         f"包含 {len(episodes)} 集剧本、镜头首帧及所需人物、服装、场景和道具参考图。\n"
         "season.json / season_bible.md 保留全剧设定；overview.json 仅列本批次。\n"
         "quality.json（如有）保留整季文字审阅结果。所有图片均复制自全剧资产目录。\n\n"

@@ -212,7 +212,8 @@ def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path
     }
     all_first_frames = []
     scripts = [f"# {season['title']} · 全季剧本", "", season.get("logline", ""), ""]
-    for episode_index, episode in enumerate(episodes, start=1):
+    season_numbers = {plan["id"]: i for i, plan in enumerate(season["episodes"], start=1)}
+    for episode in episodes:
         episode_id = _identifier(episode["id"])
         episode_dir = out_dir / "episodes" / episode_id
         episode_dir.mkdir(parents=True, exist_ok=True)
@@ -255,7 +256,7 @@ def export_season(season: dict, episodes: list[dict], out_dir: Path, config_path
             package["shots"].append({
                 "id": shot_id, "prompt": _compile_prompt(shot, season, template, production.script),
                 "duration": shot["duration"], "width": media.width, "height": media.height, "fps": media.fps,
-                "seed": episode_index * 1000 + shot_index,
+                "seed": season_numbers[episode_id] * 1000 + shot_index,
                 "asset_bindings": bindings, "acceptance": shot.get("acceptance_en", []),
             })
             duration += shot["duration"]

@@ -5,6 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from .batch import parse_episode_range
 from .llm import DEFAULT_CONCURRENCY, DEFAULT_ENDPOINT, DEFAULT_KEY_NAME, DEFAULT_MAX_TOKENS, DEFAULT_MODEL, GLMClient, load_key
 from .long_pipeline import run_long
 from .reading import CONTEXT_TOKENS
@@ -19,6 +20,8 @@ def main() -> None:
     parser.add_argument("--key-name", help="Default: DEEPSEEK-KEY; GLMKEY for glm models")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     parser.add_argument("--episodes", type=int, help="Fixed episode count (default: planned from the story)")
+    parser.add_argument("--only-episodes", type=parse_episode_range, metavar="RANGE",
+                        help="Write the selected episodes, e.g. ep01-ep10,ep15 (default: all planned episodes)")
     parser.add_argument("--long-form", "--long", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--long-review", choices=("off", "report"), default="off",
                         help="Long-form: optional one-pass LLM reports, without automatic rewriting (default: off)")
@@ -57,6 +60,7 @@ def main() -> None:
         try:
             result = await run_long(
                 args.source, args.output, client, episode_count=args.episodes, episode_minutes=args.episode_minutes,
+                only_episodes=args.only_episodes,
                 chapters=args.chapters, whole_book_season=args.whole_book, context_tokens=args.context_tokens,
                 production_config=args.production_config, notes_path=args.notes, delivery=args.delivery,
                 stop_after=args.stop_after, review_reasoning_effort=args.review_reasoning_effort,

@@ -255,7 +255,7 @@ def check_scene(scene: dict, scene_plan: dict, episode_plan: dict, season: dict,
     return issues
 
 
-def check_long_season(episodes: list[dict], season: dict, *, config=None) -> list[dict]:
+def check_long_season(episodes: list[dict], season: dict, *, config=None, episode_ids=None) -> list[dict]:
     """Check final episode order, global ids and consecutive shot numbering."""
     issues = []
     if not isinstance(episodes, list):
@@ -264,11 +264,12 @@ def check_long_season(episodes: list[dict], season: dict, *, config=None) -> lis
     if not episodes:
         _issue(issues, "season_episode_count", "Season must contain at least one episode.",
                suggested_fix="Deliver the completed episodes from the season plan.")
-    expected_ids = [e.get("id") for e in season.get("episodes", []) if isinstance(e, dict)]
     actual_ids = [e.get("id") if isinstance(e, dict) else None for e in episodes]
+    selected = actual_ids if episode_ids is None else episode_ids
+    expected_ids = [e.get("id") for e in season.get("episodes", []) if isinstance(e, dict) and e.get("id") in selected]
     if actual_ids != expected_ids:
         _issue(issues, "season_episode_order", f"Episode ids/order {actual_ids!r} do not match the season outline {expected_ids!r}.",
-               suggested_fix="Deliver every planned episode exactly once, in season.episodes order.")
+               suggested_fix="Deliver each selected episode exactly once, in season.episodes order.")
     seen_episode_ids, seen_shot_ids, scene_owners = set(), set(), {}
     for episode in episodes:
         if not isinstance(episode, dict):
