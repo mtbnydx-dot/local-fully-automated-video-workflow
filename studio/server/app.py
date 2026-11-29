@@ -13,6 +13,7 @@ from .catalog import discover, summary, task_for
 from .files import IMAGE_EXTENSIONS, TEXT_EXTENSIONS, ROOT, STORE, browse, project_file, relative, save_template, templates, thumbnail, write_json
 from .jobs import image_config, resume, save_edits, start_batch, start_steps, stop, task_edits
 from .hf import router as hf_router
+from .novels import router as novel_router
 from .live import active_runs, take_over
 from .records import call_index
 from .rewrites import router as rewrite_router
@@ -25,6 +26,7 @@ app = FastAPI(title="DramaFlow Studio")
 app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=3)
 app.include_router(rewrite_router)
 app.include_router(hf_router)
+app.include_router(novel_router)
 app.get("/api/dry-run/last")(last_trial)
 app.post("/api/dry-run/script")(script_trial)
 app.post("/api/dry-run/image")(image_trial)

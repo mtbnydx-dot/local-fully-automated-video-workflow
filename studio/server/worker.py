@@ -10,6 +10,12 @@ from .versions import generate
 
 def main():
     mode, key, *rest = sys.argv[1:]
+    if mode == "novel":
+        import asyncio
+        from .files import ROOT
+        from .novels import analyze
+        asyncio.run(analyze(ROOT / key))
+        return
     task = discover()[key]
     if mode in ("hf-upload", "hf-rewrite"):
         from .hf import run_upload

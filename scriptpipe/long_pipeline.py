@@ -9,16 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from videopipe.inputs import load_config
-from videopipe.prompts import template_text
 from videopipe.models import PipelineConfig
 
 from .export import episode_shot, export_season
 from .llm import DEFAULT_MAX_TOKENS, GLMClient, write_json
-from .reading import CONTEXT_TOKENS, prepare_source
+from .reading import CONTEXT_TOKENS, prepare_source, stage_prompts
 from .long_checks import check_long_plan, check_long_season, check_opening, check_scene, resolve_scene
-
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def read_json(path: Path) -> dict:
@@ -152,12 +148,7 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
     if previous:
         state["started_at"] = previous["started_at"]
     write_json(state_file, state)
-    skill = template_text(ROOT / "skills/short-drama-writing/SKILL.md", prompt_overrides)
-
-    def prompt(name):
-        template = template_text(ROOT / "prompt/script" / f"scriptpipe_{name}.txt", prompt_overrides)
-        return f"{skill}\n\n# 当前阶段任务\n\n{template}"
-
+    prompt = stage_prompts(prompt_overrides)
     notes = notes_path.read_text(encoding="utf-8") if notes_path else ""
     write_json(out / "creative_brief.json", state["brief"])
 

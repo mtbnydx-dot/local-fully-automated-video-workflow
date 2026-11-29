@@ -3,6 +3,7 @@ import { BookOpen, FolderOpen, Images, Play } from 'lucide-react'
 import ServerFiles, { textSuffixes } from '../../components/ServerFiles'
 import { request } from '../../data/httpProvider'
 import StepCards from './StepCards'
+import NovelPreview from './NovelPreview'
 import ModelFields, { Field } from '../settings/ModelFields'
 import type { BatchInput, ImageEngine, PromptTemplateFile, Settings } from '../../types'
 
@@ -76,6 +77,8 @@ export default function BatchForm({
                 <button type="button" className="btn" onClick={() => setPicker('source')}><FolderOpen /> 服务器选取</button>
               </div>
             </div>
+            {input.sourceFile.trim() && <NovelPreview key={input.sourceFile} input={input}
+              select={patch => setInput(current => ({ ...current, ...patch }))} />}
             <Field label="改编指导 · Notes" wide>
               <textarea rows={4} value={input.notes} onChange={e => set('notes', e.target.value)} placeholder="人物、节奏、改写方向…" />
             </Field>

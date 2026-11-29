@@ -17,6 +17,7 @@ from scriptpipe.batch import export_batch, format_episode_range, parse_episode_r
 from .files import ROOT, STORE, TEXT_EXTENSIONS, manifest, now, project_file, read, relative, template_paths, text_file, write_json
 from .schema import Batch, RunSteps, TaskEdits, step_settings, step_prompts
 from .steps import SCRIPT_STEPS, archived_step, completed_steps, remaining_steps, image_step
+from .novels import reuse_reading
 
 
 def launch(directory, *args):
@@ -56,6 +57,7 @@ def start_batch(batch: Batch):
     write_json(directory / "batch.json", saved)
     (directory / "notes.md").write_text(batch.notes, encoding="utf-8")
     write_json(directory / "prompts.json", batch.prompts)
+    reuse_reading(source, ROOT / "runs/scriptpipe" / key)
     resume_segment(directory, saved, {"completedSteps": [], "completedStep": 0, "startedAt": now(), "elapsedSeconds": 0}, "pause")
     return key
 
