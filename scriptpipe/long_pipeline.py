@@ -258,6 +258,8 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
             plans = [p for p in plans if not draft_path(p["id"]).is_file()]
         catalog = asset_catalog(season)
 
+        opening_estimate = sum(brief["opening_duration_range_seconds"]) / 2
+
         async def plan_episode(plan):
             excerpt = excerpts[plan["id"]] if excerpts else source_excerpt(plan, paragraphs, bounds)
             opening = await checked(f"{plan['id']}_opening", "long_episode_opening_zh", {
@@ -274,13 +276,15 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
                 "episode_plan": plan, "source_excerpt": excerpt, "asset_catalog": catalog,
                 "opening": opening,
                 "brief": {"target_episode_duration_seconds": plan["target_duration_seconds"],
+                          "target_body_duration_seconds": plan["target_duration_seconds"] - opening_estimate,
                           **{key: brief[key] for key in ("dialogue_language", "maximum_requested_duration_seconds",
                                                          "opening_duration_range_seconds")}},
                 "editor_notes": notes,
-            }, destination, lambda candidate: check_long_plan(candidate, season, plan, opening=opening),
+            }, destination, lambda candidate: check_long_plan(candidate, season, plan, opening=opening, require_targets=True),
                 overwrite=rerun == "plans")
             result = merge_opening(result, opening, brief["opening_duration_range_seconds"])
-            result.update({key: plan[key] for key in ("title", "start_state", "end_state")}, synopsis=plan["summary"])
+            result.update({key: plan[key] for key in ("title", "start_state", "end_state")},
+                          synopsis=plan["summary"], target_duration_seconds=plan["target_duration_seconds"])
             return result
 
         detailed_plans = await collect([plan_episode(plan) for plan in plans])
@@ -295,6 +299,7 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
     async def write_episodes(season, detailed_plans):
         async def write_scene(plan, scene_plan):
             resolved = None
+            opening_estimate = sum(brief["opening_duration_range_seconds"]) / 2
             destination = out / "scenes" / plan["id"] / (scene_plan["id"] + ".json")
             legacy = "beats" in scene_plan and "events" not in scene_plan
             if legacy and rerun != "drafts" and destination.is_file():
@@ -315,11 +320,18 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
                              "suggested_fix": "Use the scene's event IDs once in order, its registered cast, and the P3 field format."}]
                 return check_scene(resolved, scene, plan, season, config=config)
 
+            scene_target = scene_plan.get("target_duration_seconds")
+            if not isinstance(scene_target, (int, float)) or scene_target <= 0:
+                scene_target = plan["target_duration_seconds"] - (opening_estimate if scene_plan.get("opening") else 0)
+            if scene_plan.get("opening"):
+                scene_target += opening_estimate
             await checked(f"{plan['id']}_{scene_plan['id']}", "long_scene_write_zh", {
                 "episode_id": plan["id"], "scene": scene_plan, "assets": scene_assets(season, scene_plan | {"events": scene_plan.get("events", [])}),
                 "brief": {key: brief[key] for key in ("width", "height", "dialogue_language",
                                                        "maximum_requested_duration_seconds",
-                                                       "non_diegetic_music", "on_screen_text")},
+                                                       "non_diegetic_music", "on_screen_text")}
+                | {"target_episode_duration_seconds": plan["target_duration_seconds"],
+                   "target_scene_duration_seconds": scene_target},
                 "editor_notes": notes,
             }, destination, validate, overwrite=rerun == "drafts")
             return resolved
@@ -363,7 +375,8 @@ async def run_long(source_path: Path, out: Path, client: GLMClient, *,
                 opening = out / "openings" / path.name
                 if opening.is_file():
                     plan = merge_opening(plan, read_json(opening), brief["opening_duration_range_seconds"])
-                plan.update({k: outline[k] for k in ("title", "start_state", "end_state")}, synopsis=outline["summary"])
+                plan.update({k: outline[k] for k in ("title", "start_state", "end_state")},
+                            synopsis=outline["summary"], target_duration_seconds=outline.get("target_duration_seconds"))
                 detail.append(plan)
             await write_episodes(season, detail)
         else:
@@ -510,7 +523,8 @@ def merge_opening(plan: dict, opening: dict, duration_range: list[float]) -> dic
     if remaining[0]["id"] == first_scene["id"]:
         continuation = remaining[0]
         first_scene.update(characters=continuation["characters"], prop_ids=continuation["prop_ids"],
-                           events=opening["events"] + continuation["events"])
+                           events=opening["events"] + continuation["events"],
+                           target_duration_seconds=continuation.get("target_duration_seconds"))
         remaining = remaining[1:]
     return {**plan, "scenes": [first_scene, *remaining]}
 

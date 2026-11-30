@@ -242,6 +242,7 @@ def run_images(command, run, codex=None):
         worker_dir = run / f"cli_workers_{time.time_ns()}"
     workers = {}
     assigned = set()
+    blocked = set()
     try:
         while process.poll() is None:
             for worker in list(workers):
@@ -252,7 +253,17 @@ def run_images(command, run, codex=None):
                 missing = [asset for asset in assets if not (run / "responses" / (asset + ".json")).exists()]
                 if missing:
                     log = (worker / "stderr.log").read_text() if (worker / "stderr.log").exists() else ""
-                    raise RuntimeError(f"Codex {worker.name} 未返回 {', '.join(missing)}。{log[-1200:]} 日志 {worker}")
+                    assigned.difference_update(missing)
+                    if "moderation_blocked" in log or "safety_violations" in log:
+                        state = manifest(run / "state.json")
+                        tasks = state.setdefault("tasks", {})
+                        for asset in missing:
+                            tasks[asset] = {**tasks.get(asset, {}), "status": "failed", "error": log[-1200:]}
+                        write_json(run / "state.json", state)
+                        blocked.update(missing)
+                        print(f"Codex {worker.name} 安全审核拦截 {', '.join(missing)}，跳过并继续其余任务", flush=True)
+                    else:
+                        print(f"Codex {worker.name} 未返回 {', '.join(missing)}，重新排队", flush=True)
             states = manifest(run / "state.json").get("tasks", {})
             pending = [asset for asset, state in states.items() if state["status"] == "waiting_for_tool"
                        and asset not in assigned and not (run / "responses" / (asset + ".json")).is_file()]
@@ -271,6 +282,8 @@ def run_images(command, run, codex=None):
             raise RuntimeError(f"imagepipe 退出码 {process.returncode}，见 {run}/report.json")
         for proc, _ in workers.values():
             proc.wait()
+        if blocked:
+            raise RuntimeError(f"以下图片被 Codex 安全审核拦截，其余图片已继续完成：{', '.join(sorted(blocked))}")
     finally:
         if process.poll() is None:
             process.terminate()
