@@ -8,6 +8,8 @@
 
 若 scene 带有 opening，表示本场包含本集开场。opening.event_ids 是首个片段完整承载的事件，opening.duration_range_seconds 是该片段可用的时长范围。第一镜直接呈现开场的行动与交锋，把观众的注意力放在最有冲击的声画变化上，后续片段承接它的结果。
 
+brief.target_scene_duration_seconds 是本场已分配的总时长；如果存在开场，该总时长已经包含开场。brief.target_episode_duration_seconds 是整集总时长，供理解整体节奏。让本场所有 shots[].duration 的和贴近本场目标，并在输出前自己核算一次，偏差控制在 ±10% 内。把连续动作、相邻对白和听者反应安排在同一片段或相连片段中，声画可以同时发生，减少把每个小动作都单独停留展示造成的累积延长。保留正式对白的完整内容和自然语速，依照已有场景时长安排表演与分镜。没有提供本场目标时，再依据事件所需的表演时间安排。
+
 输出一个合法 JSON 对象。带 _en 的描述用英文，引用 ID 与输入一致。
 
 # 二、逐字段产出指导
@@ -76,9 +78,10 @@
 ## shots[].duration
 
 * 用秒填写本片段请求时长，取正数且符合 brief.maximum_requested_duration_seconds。
-* 综合逐字对白的自然发声时间、动作和反应安排时长；同一片段可以有多轮对白，也可以只有动作。
-* 场景内容较多时增加片段承载。
+* 综合逐字对白的自然发声时间、动作和反应安排时长；语速随人物情绪快慢变化，同一片段可以有多轮对白，也可以只有动作。
+* 单镜包含多轮对白时，为说话人切换留出清晰的接话间隔，确保各轮台词依次完整说完、互不重叠；单镜难以清晰容纳时，优先在 brief.maximum_requested_duration_seconds 内拉长时长，或将连续发言拆到相邻片段。
 * 开场首个 shot 的时长在 scene.opening.duration_range_seconds 给出的上下限内选择。
+* 本场所有 shots 的 duration 之和要贴近 brief.target_scene_duration_seconds（±10%）；90 秒集通常 8-12 个片段。
 
 ## shots[].first_frame_prompt_en
 
@@ -93,6 +96,7 @@
 * 对白事件可以配合具体的表演动作。
 * 这里决定动作怎样呈现；剧情行为、信息与结果以被引用事件为依据，台词正文由 event_refs 交给程序。
 * 细节选择服务于这段戏的压力、情绪与转折。
+* 遵循 brief.on_screen_text 的画面文字策略；若本镜需要出现剧情内的文字、招牌、纸条或屏幕标签，直接在画面描述中用英文双引号保留原文（例如 A paper label reads "沈侧妃"），需要首帧可见时同步写入 first_frame_prompt_en。
 
 ## shots[].camera_en
 
@@ -189,3 +193,5 @@
   ]
 }
 ```
+
+历史分场计划若只含 scene.beats，请保留其中的对白和动作顺序，先在返回对象顶层给出原生 events 数组。为每项分配 id，动作填写 action_zh，对白填写 speaker_id、text_zh、voiceover。再按本模板生成 shots，event_refs 引用这些 id。

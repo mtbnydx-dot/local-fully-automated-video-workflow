@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 from PIL import Image
+from scriptpipe.llm import write_json
 
 if TYPE_CHECKING:
     from .models import ImageConfig, ImageTask
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 class ImageClient:
     def __init__(self, config: ImageConfig):
         self.config = config
+        self.request_dir: Path | None = None
         self.base_url = config.api.base_url.rstrip("/")
         self.key = _load_key(Path(config.api.env_file), config.api.key_name)
         self.rate_lock = asyncio.Lock()
@@ -85,12 +87,18 @@ class ImageClient:
             "quality": generation.quality, "complexity": generation.complexity,
             "n": 1, "output_format": "png", "background": "opaque",
         }
+        form = {k: str(v) for k, v in payload.items()}
+        if self.request_dir is not None:
+            request = ({"endpoint": "/v1/images/edits", "form": form,
+                        "image[]": [{"path": str(path), "mime": mime} for path, mime in zip(references, mime_types)]}
+                       if references else {"endpoint": "/v1/images/generations", "json": payload})
+            write_json(self.request_dir / f"{task.asset_id}.json", {"method": "POST", **request})
         if references:
             with ExitStack() as stack:
                 files = [("image[]", (path.name, stack.enter_context(path.open("rb")), mime))
                          for path, mime in zip(references, mime_types)]
                 response = await self._request("POST", "/v1/images/edits",
-                                               data={k: str(v) for k, v in payload.items()}, files=files)
+                                               data=form, files=files)
         else:
             response = await self._request("POST", "/v1/images/generations", json=payload)
         result = response.json()

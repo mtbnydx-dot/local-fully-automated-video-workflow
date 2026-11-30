@@ -95,7 +95,7 @@ def check_opening(opening: dict, season: dict, episode_plan: dict) -> list[dict]
     return issues
 
 
-def check_long_plan(plan: dict, season: dict, episode_plan: dict, *, opening: dict | None = None) -> list[dict]:
+def check_long_plan(plan: dict, season: dict, episode_plan: dict, *, opening: dict | None = None, require_targets: bool = False) -> list[dict]:
     """Check formal drama at its authoring boundary, including an optional continuation."""
     issues = []
     episode_id = episode_plan["id"]
@@ -172,6 +172,21 @@ def check_long_plan(plan: dict, season: dict, episode_plan: dict, *, opening: di
                 _issue(issues, "opening_cast_changed", "Keep the opening's characters and wardrobes in the continued scene; add other cast as needed.", episode_id)
             if not set(opening["prop_ids"]) <= set(scene["prop_ids"]):
                 _issue(issues, "opening_props_changed", "Keep the opening's props in the continued scene; add other props as needed.", episode_id)
+    if require_targets:
+        targets = [scene.get("target_duration_seconds") for scene in scenes if isinstance(scene, dict)]
+        if any(not isinstance(target, (int, float)) or target <= 0 for target in targets):
+            _issue(issues, "scene_duration_target",
+                   "Each scene needs a positive target_duration_seconds.", episode_id,
+                   suggested_fix="Allocate the episode body duration across scenes and write each scene target.")
+        else:
+            body = episode_plan.get("target_duration_seconds")
+            if isinstance(body, (int, float)) and opening is not None:
+                low, high = opening.get("duration_range_seconds", [5, 9.4])
+                body -= (low + high) / 2
+            if isinstance(body, (int, float)) and abs(sum(targets) - body) > 0.6:
+                _issue(issues, "scene_duration_sum",
+                       f"Scene targets sum to {sum(targets):g}s; expected {body:g}s for the body.", episode_id,
+                       suggested_fix=f"Adjust scene target_duration_seconds so they sum to {body:g}s.")
     return issues
 
 
@@ -252,10 +267,21 @@ def check_scene(scene: dict, scene_plan: dict, episode_plan: dict, season: dict,
     episode = {"id": episode_id, "title": episode_plan.get("title", episode_id), "shots": shots}
     issues.extend(_episode_content(episode, season, config))
     _shot_layout(shots, episode_id, None, issues, scene_id)
+    target = scene_plan.get("target_duration_seconds")
+    if isinstance(target, (int, float)) and target > 0:
+        if scene_plan.get("opening"):
+            low, high = scene_plan["opening"].get("duration_range_seconds", [5, 9.4])
+            target += (low + high) / 2
+        total = sum(shot.get("duration", 0) for shot in shots
+                    if isinstance(shot, dict) and isinstance(shot.get("duration"), (int, float)))
+        if not 0.9 * target <= total <= 1.1 * target:
+            _issue(issues, "scene_duration",
+                   f"Scene duration {total:g}s is outside {target:g}s ±10%.", episode_id, "",
+                   suggested_fix=f"Adjust shot durations so they sum to about {target:g}s (range {0.9 * target:g}–{1.1 * target:g}).")
     return issues
 
 
-def check_long_season(episodes: list[dict], season: dict, *, config=None) -> list[dict]:
+def check_long_season(episodes: list[dict], season: dict, *, config=None, episode_ids=None) -> list[dict]:
     """Check final episode order, global ids and consecutive shot numbering."""
     issues = []
     if not isinstance(episodes, list):
@@ -264,11 +290,12 @@ def check_long_season(episodes: list[dict], season: dict, *, config=None) -> lis
     if not episodes:
         _issue(issues, "season_episode_count", "Season must contain at least one episode.",
                suggested_fix="Deliver the completed episodes from the season plan.")
-    expected_ids = [e.get("id") for e in season.get("episodes", []) if isinstance(e, dict)]
     actual_ids = [e.get("id") if isinstance(e, dict) else None for e in episodes]
+    selected = actual_ids if episode_ids is None else episode_ids
+    expected_ids = [e.get("id") for e in season.get("episodes", []) if isinstance(e, dict) and e.get("id") in selected]
     if actual_ids != expected_ids:
         _issue(issues, "season_episode_order", f"Episode ids/order {actual_ids!r} do not match the season outline {expected_ids!r}.",
-               suggested_fix="Deliver every planned episode exactly once, in season.episodes order.")
+               suggested_fix="Deliver each selected episode exactly once, in season.episodes order.")
     seen_episode_ids, seen_shot_ids, scene_owners = set(), set(), {}
     for episode in episodes:
         if not isinstance(episode, dict):

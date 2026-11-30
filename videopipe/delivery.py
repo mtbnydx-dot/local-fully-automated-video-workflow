@@ -45,10 +45,15 @@ def collect_delivery(root: Path, runs: dict[str, Path] | None = None, *,
                     target = delivery / name / filename
                     shutil.copy2(source, target)
                     files.append(target)
+                consistency = state["audio"].get("consistency", {})
                 row.update(video=f"{name}/final.mp4", subtitles=f"{name}/episode.srt",
                            report=f"{name}/production_report.json", media=state.get("delivery", {}),
                            subtitle_timing=state["audio"]["subtitles"]["timing"],
-                           asr_status=state["audio"].get("transcript", {}).get("status", "unavailable"))
+                           asr_status=state["audio"].get("transcript", {}).get("status", "unavailable"),
+                           audio_matches=consistency.get("matches"),
+                           audio_flagged_shots=consistency.get("affected_shot_ids", []))
+                if consistency.get("matches") is False:
+                    row["audio_summary"] = consistency.get("summary", "")
         except (OSError, ValueError, RuntimeError) as error:
             row.update(status="failed", error=str(error))
         if row["status"] != "complete":
@@ -70,9 +75,19 @@ def collect_delivery(root: Path, runs: dict[str, Path] | None = None, *,
               "cases": cases, "directory": str(delivery), "archive": str(delivery.with_name(delivery.name + ".tar.gz"))}
     write_json(delivery / "summary.json", report)
     lines = ["# Video delivery", "", f"Status: {report['status']}", ""]
+    audio_warnings = []
     for name, row in cases.items():
+        audio_note = ""
+        if row.get("audio_matches") is False:
+            flagged = ", ".join(row.get("audio_flagged_shots", []))
+            audio_note = f"; ⚠️ audio_mismatch({flagged})" if flagged else "; ⚠️ audio_mismatch"
+            audio_warnings.append(f"- **{name}**" + (f" (`{flagged}`)" if flagged else "")
+                                  + (f": {row['audio_summary']}" if row.get("audio_summary") else ""))
         lines.append(f"- {name}: {row['status']}; subtitles={row.get('subtitle_timing', 'unavailable')}"
+                     + audio_note
                      + (f"; error={row['error']}" if row.get("error") else ""))
+    if audio_warnings:
+        lines.extend(["", "## Audio warnings", "", *audio_warnings])
     (delivery / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     files.extend([delivery / "summary.json", delivery / "summary.md"])
     # Archive only collected files, never an old nested archive or a working tree.

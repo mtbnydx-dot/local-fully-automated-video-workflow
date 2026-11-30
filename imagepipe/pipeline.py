@@ -46,6 +46,8 @@ class ImagePipeline:
         async with AsyncExitStack() as stack:
             if self.config.provider != "codex":
                 self.client = await stack.enter_async_context(ImageClient(self.config))
+                if self.config.provider == "gpt":
+                    self.client.request_dir = self.run_dir / "requests"
             for task in self.plan.tasks:
                 self.workers[task.asset_id] = asyncio.create_task(self._run_task(task))
             await asyncio.gather(*self.workers.values())
@@ -118,6 +120,12 @@ class ImagePipeline:
         result = await self.client.submit(task, references)
         original.parent.mkdir(parents=True, exist_ok=True)
         original.write_bytes(base64.b64decode(result["data"][0]["b64_json"]))
+        responses = self.run_dir / "responses"
+        responses.mkdir(parents=True, exist_ok=True)
+        _write_json(responses / f"{task.asset_id}.json", {
+            **result, "data": [{k: v for k, v in entry.items() if k != "b64_json"} for entry in result["data"]],
+            "original": str(original),
+        })
         record.update(status="delivering", original=str(original), request_id=result["request_id"],
                       usage=result.get("usage", {}), model=self.config.generation.model,
                       quality=result.get("quality", self.config.generation.quality),

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from scriptpipe.batch import export_batch, parse_episode_range
+from scriptpipe.batch import export_batch, format_episode_range, parse_episode_range
 
 from .models import ImageConfig
 from .pipeline import load_run, run
@@ -64,7 +64,8 @@ def main() -> int:
             config.api.env_file = str(Path(config.api.env_file).resolve())
             default_output = Path("runs/imagepipe") / args.package.name / config.provider
             if args.episodes:
-                default_output /= f"{args.episodes[0]}-{args.episodes[-1]}"
+                default_output /= (format_episode_range(args.episodes) if len(args.episodes) > 1
+                                   else f"{args.episodes[0]}-{args.episodes[0]}")
             output = (args.output or default_output).resolve()
             batch_path = output / "batch.json"
             batch = json.loads(batch_path.read_text()) if batch_path.exists() else {}

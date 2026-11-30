@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from videopipe.prompts import template_text
 
 DEFAULT_ENDPOINT = "https://ark.cn-beijing.volces.com/api/coding/v3"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
@@ -29,20 +30,22 @@ def write_json(path: Path, value: Any) -> None:
 
 def load_key(env_path: Path, key_name: str = DEFAULT_KEY_NAME) -> str:
     """Read the selected key without executing the dotenv file."""
-    key = os.environ.get(key_name, "").strip()
-    if not key and env_path.exists():
+    key = os.environ.get(key_name, "").strip() or env_file_value(env_path, key_name)
+    if not key:
+        raise ValueError(f"{key_name} is missing from the environment or the selected .env file")
+    return key
+
+
+def env_file_value(env_path: Path, key_name: str) -> str:
+    if env_path.exists():
         for line in env_path.read_text(encoding="utf-8-sig").splitlines():
             match = re.match(r"^\s*(?:export\s+)?" + re.escape(key_name) + r"\s*=\s*(.*?)\s*$", line)
             if match:
                 value = match.group(1)
                 if value[:1] in {"'", '"'} and value[-1:] == value[:1]:
-                    key = value[1:-1]
-                else:
-                    key = value.split(" #", 1)[0].strip()
-                break
-    if not key:
-        raise ValueError(f"{key_name} is missing from the environment or the selected .env file")
-    return key
+                    return value[1:-1]
+                return value.split(" #", 1)[0].strip()
+    return ""
 
 
 def parse_json(content: str) -> dict:
@@ -81,6 +84,8 @@ class GLMClient:
     def __init__(self, key: str, log_dir: Path, endpoint: str = DEFAULT_ENDPOINT,
                  model: str = DEFAULT_MODEL, concurrency: int = DEFAULT_CONCURRENCY,
                  reasoning_effort: str = "high", max_tokens: int = DEFAULT_MAX_TOKENS):
+        self.temperature_override = None
+        self.prompt_overrides = None
         self.key = key
         self.log_dir = log_dir
         self.endpoint = endpoint.rstrip("/")
@@ -117,20 +122,20 @@ class GLMClient:
         while self.quota_reset_at > time.time():
             await asyncio.sleep(self.quota_reset_at - time.time())
 
-    async def complete(self, name: str, system: str, payload: dict,
+    async def complete(self, name: str, system: str, payload: dict | str,
                        max_tokens: int | None = None, temperature: float = 0.7,
-                       reasoning_effort: str | None = None) -> dict:
+                       reasoning_effort: str | None = None, *, raw_text: bool = False) -> dict:
         """Save request/answer/usage, stream long thinking calls, retry transient failures."""
         max_tokens = self.max_tokens if max_tokens is None else max_tokens
         messages = [{"role": "system", "content": system},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+                    {"role": "user", "content": payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)}]
         async with self.semaphore:
             attempt = 1
             while attempt <= 3:
                 await self._wait_for_quota()
                 stamp = f"{name}.{time.time_ns()}.attempt{attempt}"
                 request = {"model": self.model, "messages": messages,
-                           "max_tokens": max_tokens, "temperature": temperature,
+                           "max_tokens": max_tokens, "temperature": self.temperature_override if self.temperature_override is not None else temperature,
                            "thinking": {"type": "enabled"},
                            "reasoning_effort": reasoning_effort or self.reasoning_effort,
                            "stream": True, "stream_options": {"include_usage": True}}
@@ -154,9 +159,9 @@ class GLMClient:
                             body = (await response.aread()).decode("utf-8", "replace")
                             body = body.replace(self.key, "[REDACTED]")
                             reset_at = _quota_reset_at(body) if response.status_code == 429 else None
-                            if reset_at is not None and reset_at.timestamp() > time.time():
+                            if not raw_text and reset_at is not None and reset_at.timestamp() > time.time():
                                 raise _QuotaExceeded(reset_at)
-                            raise RuntimeError(f"HTTP {response.status_code}: {body[:1500]}")
+                            raise RuntimeError(f"HTTP {response.status_code}: {body if raw_text else body[:1500]}")
                         async for line in response.aiter_lines():
                             if not line.startswith("data:"):
                                 continue
@@ -191,10 +196,10 @@ class GLMClient:
                                 "elapsed_seconds": round(time.monotonic() - started, 2),
                                 "reasoning_characters": reasoning_chars, "content": answer}
                     write_json(self.log_dir / f"{stamp}.response.json", metadata)
-                    if finish_reason == "length":
+                    if not raw_text and finish_reason == "length":
                         max_tokens = max(max_tokens, min(max_tokens * 2, 96000))
                         raise ValueError("Response hit output limit; retrying with a larger budget")
-                    result = parse_json(answer)
+                    result = metadata if raw_text else parse_json(answer)
                     self.event("request_finished", name=name, attempt=attempt,
                                elapsed_seconds=metadata["elapsed_seconds"], usage=usage,
                                content_characters=len(answer), reasoning_characters=reasoning_chars)
@@ -208,11 +213,11 @@ class GLMClient:
                         "content": "".join(content), "usage": usage,
                     })
                     self.event("request_error", name=name, attempt=attempt, error=detail)
-                    if attempt == 3:
+                    if raw_text or attempt == 3:
                         raise RuntimeError(f"{name} failed after {attempt} attempts: {detail}") from exc
                     if isinstance(exc, (ValueError, json.JSONDecodeError)) and finish_reason != "length":
                         messages.append({"role": "user", "content":
-                                         (Path(__file__).resolve().parent.parent / "prompt" / "script" / "scriptpipe_json_retry.txt").read_text(encoding="utf-8").strip()})
+                                         template_text(Path(__file__).resolve().parent.parent / "prompt/script/scriptpipe_json_retry.txt", self.prompt_overrides).strip()})
                     await asyncio.sleep(5 * attempt)
                     attempt += 1
         raise RuntimeError("Unreachable")
