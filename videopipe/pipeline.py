@@ -118,16 +118,13 @@ class Production:
                 ThreadPoolExecutor(max_workers=self.config.review.workers) as review_pool:
             while generate_jobs or upscale_jobs or review_jobs or futures:
                 gpu_busy = sum(stage != "review" for stage, _, _, _ in futures.values())
-                while (generate_jobs or upscale_jobs) and gpu_busy < self.config.workers:
-                    if generate_jobs:
-                        stage = "generate"
-                        shot, take = generate_jobs.popleft()
-                        if take is None:
-                            take = self._new_take(shot)
-                    else:
-                        stage = "upscale"
-                        shot, take = upscale_jobs.popleft()
-                    slot = self._acquire_generator(busy_generators, stage)
+                while gpu_busy < self.config.workers:
+                    dispatch = self._next_gpu_job(generate_jobs, upscale_jobs, review_jobs, futures, busy_generators)
+                    if dispatch is None:
+                        break
+                    stage, shot, take, slot = dispatch
+                    if stage == "generate" and take is None:
+                        take = self._new_take(shot)
                     generator = self.generators[slot] if slot is not None else None
                     operation = self._generate if stage == "generate" else self._upscale
                     futures[gpu_pool.submit(operation, shot, take, generator)] = (stage, shot, take, slot)
@@ -209,10 +206,74 @@ class Production:
                     upscale_jobs.append((shot, self._selected_take(record)))
         return generate_jobs, upscale_jobs, review_jobs
 
-    def _acquire_generator(self, busy: set[int], stage: str) -> int | None:
+    def _next_gpu_job(self, generate_jobs: deque, upscale_jobs: deque, review_jobs: deque,
+                      futures: dict, busy: set[int]):
+        for index, (shot, take) in enumerate(generate_jobs):
+            pinned = self._pinned_slot("generate", shot, take)
+            if pinned is not None and pinned in busy:
+                continue
+            slot = self._acquire_generator(busy, "generate", pinned_slot=pinned)
+            del generate_jobs[index]
+            return "generate", shot, take, slot
+
+        if self.config.media.upscale != "comfyui":
+            if upscale_jobs:
+                shot, take = upscale_jobs.popleft()
+                return "upscale", shot, take, None
+            return None
+
+        allow_switch = self._can_switch_to_upscale(generate_jobs, review_jobs, futures)
+        for index, (shot, take) in enumerate(upscale_jobs):
+            pinned = self._pinned_slot("upscale", shot, take)
+            if pinned is not None:
+                if pinned in busy:
+                    continue
+                slot = self._acquire_generator(busy, "upscale", pinned_slot=pinned)
+            else:
+                slot = self._acquire_generator(busy, "upscale", allow_switch=allow_switch)
+                if slot is None:
+                    continue
+            del upscale_jobs[index]
+            return "upscale", shot, take, slot
+        return None
+
+    def _pinned_slot(self, stage: str, shot: Shot, take: dict | None) -> int | None:
+        if take is None or self.config.generator != "comfyui":
+            return None
+        folder = self._take_folder(shot, take)
+        prompt_path = (folder / "upscale" if stage == "upscale" else folder) / "prompt.json"
+        if not prompt_path.is_file():
+            return None
+        url = json.loads(prompt_path.read_text(encoding="utf-8")).get("url", "").rstrip("/")
+        for index, generator in enumerate(self.generators):
+            if getattr(generator, "url", None) == url:
+                return index
+        return None
+
+    def _can_switch_to_upscale(self, generate_jobs: deque, review_jobs: deque, futures: dict) -> bool:
+        generate_active = sum(stage == "generate" for stage, _, _, _ in futures.values())
+        retryable_reviews = (
+            sum(self.state["shots"][shot.id]["budget_used"] < self.config.max_attempts for shot, _ in review_jobs)
+            + sum(stage == "review" and self.state["shots"][shot.id]["budget_used"] < self.config.max_attempts
+                  for stage, shot, _, _ in futures.values())
+        )
+        generate_demand = generate_active + len(generate_jobs) + retryable_reviews
+        non_upscale_gpus = sum(stage != "upscale" for stage in self._generator_stages)
+        return non_upscale_gpus > generate_demand
+
+    def _acquire_generator(self, busy: set[int], stage: str, *, pinned_slot: int | None = None,
+                           allow_switch: bool = True) -> int | None:
         if stage == "upscale" and self.config.media.upscale != "comfyui":
             return None
+        if pinned_slot is not None:
+            busy.add(pinned_slot)
+            self._generator_stages[pinned_slot] = stage
+            return pinned_slot
         idle = [index for index in range(len(self.generators)) if index not in busy]
+        if not allow_switch:
+            idle = [index for index in idle if self._generator_stages[index] == stage]
+            if not idle:
+                return None
         # Prefer a GPU already warm with the same workflow to avoid ComfyUI model cache eviction.
         slot = min(idle, key=lambda index: (
             0 if self._generator_stages[index] == stage else
@@ -327,6 +388,8 @@ class Production:
         timed_shots = [shot.model_copy(update={"duration": self.state["shots"][shot.id]["duration"]})
                        for shot in self.package.shots]
         subtitles = create_subtitles(timed_shots, transcript, folder / "subtitles")
+        if subtitles.get("path"):
+            subtitles = {**subtitles, "path": str(Path(subtitles["path"]).relative_to(self.root))}
         consistency = self.reviewer.compare_transcript(
             extract_dialogue(timed_shots), transcript, folder / "comparison")
         write_json(folder / "consistency.json", consistency)
@@ -362,12 +425,13 @@ class Production:
         subtitles = self.state["audio"]["subtitles"]
         style = self.config.subtitles
         burn = style.burn and subtitles["status"] == "complete"
+        subtitle_path = self._resolve_path(subtitles["path"]) if subtitles.get("path") else None
         with self.events.stage("finalize", version=self.state["assembly_version"], burn_subtitles=burn):
-            ass = write_ass(Path(subtitles["path"]), folder / "episode.ass", style, output.width, output.height) if burn else None
+            ass = write_ass(subtitle_path, folder / "episode.ass", style, output.width, output.height) if burn else None
             final = finalize(self.root / self.state["draft"], folder / "final.mp4", output,
                              subtitles=ass, fonts=style.font_path.parent if burn else None)
-        if subtitles.get("path"):
-            shutil.copy2(subtitles["path"], folder / "episode.srt")
+        if subtitle_path is not None:
+            shutil.copy2(subtitle_path, folder / "episode.srt")
         info = inspect_video(final)
         self.state.update(status="complete", final=str(final.relative_to(self.root)), completed_at=now(),
                           delivery={"width": info.width, "height": info.height, "duration": info.duration,
@@ -392,6 +456,10 @@ class Production:
         reviewer_type = CPUReviewer if self.config.review.backend == "cpu" else VLLMReviewer
         reviewer = reviewer_type(self.config.review, script=self.package.script.read_text(encoding="utf-8"))
         return generators, reviewer
+
+    def _resolve_path(self, raw: str) -> Path:
+        path = Path(raw)
+        return path if path.is_absolute() else self.root / path
 
     def _save(self) -> None:
         self.state["updated_at"] = now()

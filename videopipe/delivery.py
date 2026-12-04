@@ -18,7 +18,7 @@ def collect_delivery(root: Path, runs: dict[str, Path] | None = None, *,
     delivery.mkdir(parents=True, exist_ok=True)
     if runs is None:
         index = root / "state.json"
-        previous = json.loads(index.read_text()).get("cases", {}) if index.exists() else {}
+        previous = json.loads(index.read_text(encoding="utf-8")).get("cases", {}) if index.exists() else {}
         runs = {name: root / "runs" / name for name in previous}
         runs.update({path.name: path for path in sorted((root / "runs").glob("*")) if path.is_dir()})
         errors = {name: row["error"] for name, row in previous.items()
@@ -26,7 +26,7 @@ def collect_delivery(root: Path, runs: dict[str, Path] | None = None, *,
     cases, files = {}, []
     for name, run in runs.items():
         state_path = run / "state.json"
-        state = json.loads(state_path.read_text()) if state_path.exists() else {"status": "not_run"}
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"status": "not_run"}
         row = {"status": state["status"], "error": (errors or {}).get(name) or state.get("error")}
         if row["error"]:
             row["status"] = "failed"
@@ -35,7 +35,7 @@ def collect_delivery(root: Path, runs: dict[str, Path] | None = None, *,
                 final = run / state["final"]
                 subtitles = _restore_subtitles(run, state)
                 report_path = final.parent / "production_report.json"
-                report = json.loads(report_path.read_text()) if report_path.exists() else dict(state)
+                report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else dict(state)
                 report.update(audio=state["audio"])
                 write_json(report_path, report)
                 write_json(delivery / name / "production_report.json",
@@ -100,7 +100,7 @@ def collect_delivery(root: Path, runs: dict[str, Path] | None = None, *,
 
 def _restore_subtitles(run: Path, state: dict) -> Path:
     """Rebuild subtitles from saved ASR/script data, including pre-fallback runs."""
-    package = ScriptPackage.model_validate_json((run / "package.json").read_text())
+    package = ScriptPackage.model_validate_json((run / "package.json").read_text(encoding="utf-8"))
     shots = [shot.model_copy(update={"duration": state["shots"][shot.id]["duration"]}) for shot in package.shots]
     folder = (run / state["draft"]).parent / "audio"
     audio = state.setdefault("audio", {})
@@ -108,14 +108,15 @@ def _restore_subtitles(run: Path, state: dict) -> Path:
     worker = folder / "worker-result.json"
     if worker.exists():
         try:
-            transcript = normalize_transcript(json.loads(worker.read_text()))
+            transcript = normalize_transcript(json.loads(worker.read_text(encoding="utf-8")))
         except ValueError as error:
             transcript = {"status": "unavailable", "segments": [], "error": str(error)}
     audio["transcript"] = transcript
-    audio["subtitles"] = create_subtitles(shots, transcript, folder / "subtitles")
+    subtitles = create_subtitles(shots, transcript, folder / "subtitles")
+    source = Path(subtitles["path"])
+    audio["subtitles"] = {**subtitles, "path": str(source.relative_to(run))}
     write_json(folder / "transcript.json", transcript)
     write_json(run / "state.json", state)
-    source = Path(audio["subtitles"]["path"])
     shutil.copy2(source, (run / state["final"]).parent / "episode.srt")
     return source
 

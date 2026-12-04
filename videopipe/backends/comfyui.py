@@ -1,3 +1,4 @@
+import hashlib
 import json
 import mimetypes
 import re
@@ -53,7 +54,7 @@ class ComfyGenerator:
         values["h3_prompt"] = shot.prompt
         values["filename_prefix"] = output_prefix(output_dir)
         with httpx.Client(base_url=self.url, timeout=self.config.timeout, trust_env=False) as client:
-            references = [self._upload(client, image) for image in first_frames]
+            references = [self._upload(client, image, output_dir) for image in first_frames]
             values["reference_images"] = references
             if references:
                 values["reference_image"] = references[0]
@@ -69,7 +70,7 @@ class ComfyGenerator:
             values = {
                 **DEFAULT_PARAMETERS,
                 **self.config.parameters,
-                "reference_video": self._upload(client, video),
+                "reference_video": self._upload(client, video, output_dir),
                 "factor": factor,
                 "filename_prefix": output_prefix(output_dir),
             }
@@ -78,16 +79,17 @@ class ComfyGenerator:
     def _frames(self, duration: float, fps: int) -> int:
         return self.config.frame_count(duration, fps)
 
-    def _upload(self, client: httpx.Client, path: Path) -> str:
+    def _upload(self, client: httpx.Client, path: Path, output_dir: Path) -> str:
+        filename = upload_name(output_dir, path)
         with path.open("rb") as media:
             response = client.post("/upload/image", data={"type": "input"}, files={
-                "image": (path.name, media, mimetypes.guess_type(path.name)[0] or "application/octet-stream"),
+                "image": (filename, media, mimetypes.guess_type(path.name)[0] or "application/octet-stream"),
             })
         uploaded = response_json(response)
         return "/".join(part for part in (uploaded.get("subfolder", ""), uploaded["name"]) if part)
 
     def _execute(self, client: httpx.Client, workflow: Path, values: dict, output_dir: Path) -> Path:
-        graph = render_workflow(json.loads(workflow.read_text()), values)
+        graph = render_workflow(json.loads(workflow.read_text(encoding="utf-8")), values)
         request = {"prompt": graph}
         save_json(output_dir / "parameters.json", values)
         save_json(output_dir / "workflow.json", graph)
@@ -111,30 +113,60 @@ class ComfyGenerator:
         history = self._wait(client, prompt_id, output_dir)
         result = video_output(history)
         target = output_dir / ("video" + Path(result["filename"]).suffix)
+        temporary = target.with_name(target.name + ".tmp")
         with client.stream("GET", "/view", params={
             "filename": result["filename"],
             "subfolder": result.get("subfolder", ""),
             "type": result.get("type", "output"),
         }) as response:
             response.raise_for_status()
-            with target.open("wb") as destination:
+            with temporary.open("wb") as destination:
                 for data in response.iter_bytes():
                     destination.write(data)
+        temporary.replace(target)
         return target
 
     def _wait(self, client: httpx.Client, prompt_id: str, output_dir: Path) -> dict:
         deadline = time.monotonic() + self.config.timeout
         while time.monotonic() < deadline:
-            history = response_json(client.get(f"/history/{prompt_id}")).get(prompt_id)
-            if history:
-                save_json(output_dir / "history.json", history)
-                status = history.get("status", {})
-                if status.get("status_str") == "error":
-                    raise RuntimeError(f"ComfyUI execution failed ({prompt_id}): {status.get('messages', [])}")
-                if status.get("completed"):
+            history = self._check_history(client, prompt_id, output_dir)
+            if history is not None:
+                return history
+            if self._missing_from_queue(client, prompt_id):
+                # Re-check history once to cover the brief window where a job leaves /queue into /history.
+                history = self._check_history(client, prompt_id, output_dir)
+                if history is not None:
                     return history
+                (output_dir / "prompt.json").unlink(missing_ok=True)
+                raise RuntimeError(f"ComfyUI task {prompt_id} is no longer in queue or history (server may have restarted)")
             time.sleep(self.config.poll_interval)
         raise TimeoutError(f"ComfyUI task {prompt_id} exceeded {self.config.timeout}s; server task is left running. See {output_dir / 'prompt.json'}")
+
+    def _check_history(self, client: httpx.Client, prompt_id: str, output_dir: Path) -> dict | None:
+        history = response_json(client.get(f"/history/{prompt_id}")).get(prompt_id)
+        if not history:
+            return None
+        save_json(output_dir / "history.json", history)
+        status = history.get("status", {})
+        if status.get("status_str") == "error":
+            (output_dir / "prompt.json").unlink(missing_ok=True)
+            raise RuntimeError(f"ComfyUI execution failed ({prompt_id}): {status.get('messages', [])}")
+        if status.get("completed"):
+            return history
+        return None
+
+    def _missing_from_queue(self, client: httpx.Client, prompt_id: str) -> bool:
+        response = client.get("/queue")
+        if response.status_code != 200:
+            return False
+        queue = response.json()
+        queued = queue.get("queue_running", []) + queue.get("queue_pending", [])
+        return not any(isinstance(entry, list) and len(entry) > 1 and entry[1] == prompt_id for entry in queued)
+
+
+def upload_name(output_dir: Path, path: Path) -> str:
+    tag = hashlib.sha256(str(output_dir.resolve()).encode("utf-8")).hexdigest()[:8]
+    return f"{tag}-{path.name}"
 
 
 def output_prefix(output_dir: Path) -> str:
@@ -172,4 +204,4 @@ def video_output(history: dict) -> dict:
 
 
 def save_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -41,18 +41,28 @@ class ComfyHandler(BaseHTTPRequestHandler):
             self.reply({"name": "uploaded-" + part.get_filename(), "subfolder": "", "type": "input"})
         elif self.path == "/prompt":
             self.server.submissions.append(json.loads(body))
-            self.reply({"prompt_id": "job-1", "node_errors": {}})
+            prompt_id = f"job-{len(self.server.submissions)}"
+            self.reply({"prompt_id": prompt_id, "node_errors": {}})
         else:
             self.reply({}, 404)
 
     def do_GET(self):
         route = urlsplit(self.path)
-        if route.path == "/history/job-1":
+        if route.path == "/queue" and self.server.queue is not None:
+            self.reply(self.server.queue)
+        elif route.path.startswith("/history/"):
+            prompt_id = route.path.rsplit("/", 1)[-1]
             self.server.polls += 1
-            if self.server.polls == 1 or self.server.mode == "timeout":
+            if self.server.mode == "error":
+                self.reply({prompt_id: {
+                    "status": {"status_str": "error", "completed": False, "messages": [["execution_error", {}]]},
+                    "outputs": {},
+                }})
+                return
+            if self.server.polls == 1 or self.server.mode in {"timeout", "lost"}:
                 self.reply({})
                 return
-            self.reply({"job-1": {
+            self.reply({prompt_id: {
                 "status": {"status_str": "success", "completed": True},
                 "outputs": {"save": {"images": [{"filename": "render.mp4", "subfolder": "videopipe", "type": "output"}]}},
             }})
@@ -90,6 +100,7 @@ class ComfyIntegrationTests(unittest.TestCase):
         self.output = Path(self.directory.name) / "attempt-2"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), ComfyHandler)
         self.server.mode = "success"
+        self.server.queue = None
         self.server.video = self.video.read_bytes()
         self.server.uploads = []
         self.server.upload_types = []
@@ -117,20 +128,59 @@ class ComfyIntegrationTests(unittest.TestCase):
             AssetBinding(asset_id="opening", path=first, role="first_frame"),
         ])
         ComfyGenerator(self.config).generate(shot, self.output, attempt=1)
-        self.assertEqual(self.server.uploads, [("approved-first.png", first.read_bytes())])
+        self.assertEqual(len(self.server.uploads), 1)
+        self.assertTrue(self.server.uploads[0][0].endswith("-approved-first.png"))
+        self.assertEqual(self.server.uploads[0][1], first.read_bytes())
         graph = self.server.submissions[0]["prompt"]
-        self.assertEqual(graph["reference"]["inputs"]["image"], "uploaded-approved-first.png")
+        self.assertEqual(graph["reference"]["inputs"]["image"], "uploaded-" + self.server.uploads[0][0])
 
     def test_upscale_uploads_video_and_passes_requested_factor(self):
         result = ComfyGenerator(self.config).upscale(self.video, self.output, factor=4)
         self.assertEqual(result.read_bytes(), self.video.read_bytes())
+        self.assertTrue(self.server.uploads[0][0].endswith("-source.mp4"))
         self.assertEqual(self.server.uploads[0][1], self.video.read_bytes())
         self.assertEqual(self.server.upload_types, ["video/mp4"])
         graph = self.server.submissions[0]["prompt"]
-        self.assertEqual(graph["load"]["inputs"]["file"], "uploaded-source.mp4")
+        self.assertEqual(graph["load"]["inputs"]["file"], "uploaded-" + self.server.uploads[0][0])
         self.assertEqual(graph["width"]["inputs"]["values.b"], 4)
         self.assertEqual(graph["video"]["inputs"]["audio"], ["components", 1])
         self.assertEqual(graph["video"]["inputs"]["fps"], ["components", 2])
+
+    def test_upscale_disambiguates_identical_video_filenames_across_shots(self):
+        out_a = Path(self.directory.name) / "shot-a" / "attempt-001" / "upscale"
+        out_b = Path(self.directory.name) / "shot-b" / "attempt-001" / "upscale"
+        vid_a = out_a.parent / "video.mp4"
+        vid_b = out_b.parent / "video.mp4"
+        vid_a.parent.mkdir(parents=True)
+        vid_b.parent.mkdir(parents=True)
+        vid_a.write_bytes(self.video.read_bytes())
+        vid_b.write_bytes(self.video.read_bytes())
+        generator = ComfyGenerator(self.config)
+        generator.upscale(vid_a, out_a, factor=2)
+        generator.upscale(vid_b, out_b, factor=2)
+        names = [name for name, _ in self.server.uploads]
+        self.assertEqual(len(names), 2)
+        self.assertNotEqual(names[0], names[1])
+        self.assertTrue(all(name.endswith("-video.mp4") for name in names))
+
+    def test_execution_error_clears_prompt_json_so_upscale_can_resubmit(self):
+        self.server.mode = "error"
+        with self.assertRaisesRegex(RuntimeError, "ComfyUI execution failed"):
+            ComfyGenerator(self.config).upscale(self.video, self.output, factor=2)
+        self.assertFalse((self.output / "prompt.json").exists())
+        self.assertTrue((self.output / "history.json").is_file())
+        self.server.mode = "success"
+        result = ComfyGenerator(self.config).upscale(self.video, self.output, factor=2)
+        self.assertEqual(result.read_bytes(), self.video.read_bytes())
+        self.assertEqual(len(self.server.submissions), 2)
+
+    def test_lost_prompt_after_restart_fails_fast_and_clears_prompt_json(self):
+        self.server.mode = "lost"
+        self.server.queue = {"queue_running": [], "queue_pending": []}
+        self.config.timeout = 10
+        with self.assertRaisesRegex(RuntimeError, "no longer in queue or history"):
+            ComfyGenerator(self.config).generate(self.shot(), self.output, attempt=1)
+        self.assertFalse((self.output / "prompt.json").exists())
 
     def test_timeout_keeps_prompt_id_without_resubmitting(self):
         self.server.mode = "timeout"
