@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from itertools import count, groupby
 import re
@@ -18,10 +19,12 @@ from videopipe.records import write_json
 _WIDE = "\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef"
 _OPENING = "“‘（《「『【〈〔〖［｛"
 _CLOSING = "”’，。、；：？！…—）》」』】〉〕〗］｝"
-# Lines break between these units: a word, or one wide character together with the punctuation that
-# must stay beside it (no closing mark starts a line, no opening mark ends one), plus a following space.
+_CLAUSE_END = _CLOSING + ",.!?;:—"
+# Lines break between these units: a word (splitting after '-'/'/'), or one wide character together
+# with adjacent punctuation (no closing mark starts a line, no opening mark ends one), plus a trailing space.
 _ATOM = re.compile(f"[{_OPENING}]*(?:[^\\s{_WIDE}]+|[{_WIDE}])[{_CLOSING}]* ?")
 _PHRASE = re.compile(f".+?(?:[{_CLOSING}]+|[,.!?;:]+(?= |$)|$) *")
+_EN_ABBREV = re.compile(r"(?:^|[\s\"'(\[.])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|No|Inc|Ltd|Co|[A-Za-z])\.$", re.IGNORECASE)
 _SRT_CUE = re.compile(r"^(\S+) --> (\S+)\n(.*?)(?=\n\n|\n?\Z)", re.MULTILINE | re.DOTALL)
 # WrapStyle 2 keeps the lines laid out here; libass itself only wraps at spaces.
 _ASS_HEADER = """[Script Info]
@@ -59,7 +62,9 @@ def extract_dialogue(shots: list[Shot]) -> list[dict]:
             language = language_match.group(1) if language_match else None
             text = content[language_match.end():] if language_match else content
             # These H3 continuity markers are instructions, not spoken words.
-            text = re.sub(r"</?(?:scenetrans|cutoff)>", "", text).strip()
+            text = re.sub(r"</?(?:scenetrans|cutoff)>", "", text)
+            # Collapse blank lines so SRT cue blocks are never split or truncated.
+            text = "\n".join(part.strip() for part in text.splitlines() if part.strip())
             if text:
                 dialogue.append({"shot_id": shot.id, "dialogue_index": index,
                                  "language": language, "text": text,
@@ -108,56 +113,71 @@ def write_ass(srt: Path, target: Path, config: SubtitleConfig, width: int, heigh
     margin = round(width * 0.1)
     events = []
     for start, end, text in _read_srt(srt):
+        if not text.strip() or end <= start:
+            continue
         cues = _wrap(text, lambda line: font.face.getlength(line) * em / 1000, width - 2 * margin, config.max_lines)
-        weights = [len("".join(lines).replace(" ", "")) for lines in cues]
+        weights = [max(1, len("".join(lines).replace(" ", ""))) for lines in cues]
+        total = sum(weights)
         elapsed = 0
         for lines, weight in zip(cues, weights):
-            cue_start = start + (end - start) * elapsed / sum(weights)
+            cue_start = start + (end - start) * elapsed / total
             elapsed += weight
-            cue_end = start + (end - start) * elapsed / sum(weights)
-            body = r"\N".join(lines)
+            cue_end = start + (end - start) * elapsed / total
+            body = r"\N".join(_escape_ass(line) for line in lines)
             events.append(f"Dialogue: 0,{_ass_time(cue_start)},{_ass_time(cue_end)},Default,,0,0,0,,{body}\n")
     size = em * font.line_height
     # Lines stack upward from the bottom margin; a full max_lines block reaches the top of the lower third.
     header = _ASS_HEADER.format(width=width, height=height, family=font.family, size=size, weight=font.weight,
                                 outline=em * 0.08, shadow=em * 0.03, margin=margin,
-                                bottom=round(height / 3 - config.max_lines * size))
+                                bottom=max(0, round(height / 3 - config.max_lines * size)))
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(header + "".join(events), encoding="utf-8")
     return target
 
 
 def _time_shot(lines: list[dict], units: list[dict]) -> list[dict]:
-    timed, cursor = [], lines[0]["shot_start"]
-    for line in lines:
-        match = _find_match(line, units, cursor)
+    shot_start, shot_end = lines[0]["shot_start"], lines[-1]["shot_end"]
+    matches = _align_shot(lines, units, shot_start, shot_end)
+    timed, cursor = [], shot_start
+    for line, match in zip(lines, matches):
         if match:
-            start, end = match
-            timed.append({**line, "start": start, "end": end, "timing": "asr"})
-            cursor = end
-        else:
-            timed.append(dict(line))
+            start = max(match[0], shot_start, cursor)
+            end = min(match[1], shot_end)
+            if end - start >= 0.001:
+                timed.append({**line, "start": start, "end": end, "timing": "asr"})
+                cursor = end
+                continue
+        timed.append(dict(line))
     anchors = [-1, *(i for i, line in enumerate(timed) if "start" in line), len(timed)]
     for left, right in zip(anchors, anchors[1:]):
         if right == left + 1:
             continue
-        start = timed[left]["end"] if left >= 0 else lines[0]["shot_start"]
-        end = timed[right]["start"] if right < len(timed) else lines[-1]["shot_end"]
+        start = timed[left]["end"] if left >= 0 else shot_start
+        end = timed[right]["start"] if right < len(timed) else shot_end
         if end - start < 0.001 * (right - left - 1):
             # If an observed line fills the shot, use one coherent coarse timeline.
-            return _script_times(lines, lines[0]["shot_start"], lines[-1]["shot_end"])
+            return _script_times(lines, shot_start, shot_end)
         timed[left + 1:right] = _script_times(lines[left + 1:right], start, end)
     return timed
 
 
 def _script_times(lines: list[dict], start: float, end: float) -> list[dict]:
-    weights = [max(1, len(_normalized(line["text"]))) for line in lines]
-    total, elapsed, timed = sum(weights), 0, []
+    weights = [_speech_weight(line["text"]) for line in lines]
+    total, elapsed, timed = sum(weights), 0.0, []
     for line, weight in zip(lines, weights):
         timed.append({**line, "start": start + (end - start) * elapsed / total,
                       "end": start + (end - start) * (elapsed + weight) / total, "timing": "script"})
         elapsed += weight
     return timed
+
+
+def _speech_weight(text: str) -> float:
+    tokens = _normalized(text)
+    if not tokens:
+        return 1.0
+    # One CJK ideograph is roughly one syllable (~3 Latin letters).
+    return sum(1.0 if len(token) == 1 and "\u3400" <= token <= "\ufaff" else max(1.0, len(token) / 3.0)
+               for token in tokens)
 
 
 def _normalized(text: str) -> tuple[str, ...]:
@@ -183,25 +203,69 @@ def _timestamped_units(segments: list[dict]) -> list[dict]:
     return sorted(units, key=lambda item: (item["start"], item["end"]))
 
 
-def _find_match(line: dict, units: list[dict], cursor: float) -> tuple[float, float] | None:
-    target = _normalized(line["text"])
-    if not target or re.search(r"\n\s*\n", line["text"]):
-        return None
-    eligible = [item for item in units if item["end"] > max(line["shot_start"], cursor)
-                and item["start"] < line["shot_end"]]
-    for index, first in enumerate(eligible):
-        combined = ()
-        previous_end = first["start"]
-        for item in eligible[index:]:
-            if item["start"] < previous_end:
-                break
-            combined += item["text"]
-            previous_end = item["end"]
-            if combined == target:
-                return max(first["start"], line["shot_start"], cursor), min(item["end"], line["shot_end"])
-            if target[:len(combined)] != combined:
-                break
-    return None
+def _align_shot(lines: list[dict], units: list[dict], shot_start: float, shot_end: float) -> list[tuple[float, float] | None]:
+    eligible = [item for item in units if item["end"] > shot_start and item["start"] < shot_end]
+    if not eligible:
+        return [None] * len(lines)
+    asr_tokens: list[tuple[str, float, float]] = []
+    for item in eligible:
+        count = len(item["text"])
+        span = item["end"] - item["start"]
+        for index, token in enumerate(item["text"]):
+            token_start = item["start"] + span * index / count
+            token_end = item["start"] + span * (index + 1) / count
+            asr_tokens.append((token, token_start, token_end))
+    script_tokens: list[str] = []
+    spans: list[tuple[int, int]] = []
+    for line in lines:
+        start_index = len(script_tokens)
+        script_tokens.extend(_normalized(line["text"]))
+        spans.append((start_index, len(script_tokens)))
+    if not script_tokens:
+        return [None] * len(lines)
+
+    opcodes = SequenceMatcher(None, script_tokens, [token for token, _, _ in asr_tokens], autojunk=False).get_opcodes()
+    results: list[tuple[float, float] | None] = []
+    for s_start, s_end in spans:
+        length = s_end - s_start
+        if length == 0:
+            results.append(None)
+            continue
+        equal_count = 0
+        eq_positions: list[int] = []
+        edge_positions: list[int] = []
+        for tag, i1, i2, j1, j2 in opcodes:
+            ov_i1, ov_i2 = max(i1, s_start), min(i2, s_end)
+            if ov_i1 >= ov_i2:
+                continue
+            if tag == "equal":
+                equal_count += ov_i2 - ov_i1
+                eq_positions.extend((j1 + (ov_i1 - i1), j1 + (ov_i2 - i1) - 1))
+                edge_positions.extend((j1 + (ov_i1 - i1), j1 + (ov_i2 - i1) - 1))
+            elif tag == "replace":
+                ov_len = ov_i2 - ov_i1
+                r_j1 = j1 + round((ov_i1 - i1) * (j2 - j1) / (i2 - i1))
+                r_j2 = j1 + round((ov_i2 - i1) * (j2 - j1) / (i2 - i1))
+                if r_j1 < r_j2 and (r_j2 - r_j1) <= ov_len + 1:
+                    edge_positions.extend((r_j1, r_j2 - 1))
+        if not eq_positions:
+            results.append(None)
+            continue
+        # Short 1-2 token lines require exact matching; longer lines allow minor ASR typos/homophones.
+        if length <= 2 and equal_count < length:
+            results.append(None)
+            continue
+        a_start, a_end = min(edge_positions), max(edge_positions) + 1
+        span_len = a_end - a_start
+        if length > 2 and (equal_count / length < 0.6 or 2 * equal_count / (length + span_len) < 0.6):
+            # Retry with the tighter equal-only bounds in case a boundary replacement stretched the span.
+            a_start, a_end = min(eq_positions), max(eq_positions) + 1
+            span_len = a_end - a_start
+            if equal_count / length < 0.6 or 2 * equal_count / (length + span_len) < 0.6:
+                results.append(None)
+                continue
+        results.append((asr_tokens[a_start][1], asr_tokens[a_end - 1][2]))
+    return results
 
 
 def _srt_time(seconds: float) -> str:
@@ -227,10 +291,25 @@ def _ass_time(seconds: float) -> str:
     return f"{centiseconds // 360000}:{centiseconds // 6000 % 60:02}:{centiseconds // 100 % 60:02}.{centiseconds % 100:02}"
 
 
+def _escape_ass(text: str) -> str:
+    # Zero-width space neutralizes \N/\n/\h escapes in libass without rendering a second backslash.
+    return text.replace("\\", "\\\u200b").replace("{", r"\{").replace("}", r"\}")
+
+
+def _phrases(text: str) -> list[str]:
+    merged: list[str] = []
+    for fragment in _PHRASE.findall(" ".join(text.split())):
+        if merged and _EN_ABBREV.search(merged[-1].rstrip()):
+            merged[-1] += fragment
+        else:
+            merged.append(fragment)
+    return merged
+
+
 def _wrap(text: str, measure, width: float, max_lines: int) -> list[list[str]]:
     """Pack whole phrases into cues of at most max_lines lines; split a phrase only when it alone is longer."""
     cues, current = [], ""
-    for phrase in _PHRASE.findall(" ".join(text.split())):
+    for phrase in _phrases(text):
         if current and len(_lines(current + phrase, measure, width)) > max_lines:
             cues.append(current)
             current = ""
@@ -258,9 +337,14 @@ def _lines(text: str, measure, width: float) -> list[str]:
             used = measure(line)
             if used > width and end - start > 1:
                 break
-            pause = end == len(atoms) or atoms[end - 1].endswith(" ") or line[-1] in _CLOSING
-            # Uneven lines cost the squared slack; a break inside a phrase costs as much as 40% of a line.
-            cost = best[start][1] + (width - used) ** 2 + (0 if pause else (0.4 * width) ** 2)
+            if end == len(atoms) or (line[-1] in _CLAUSE_END and not _EN_ABBREV.search(line)):
+                break_penalty = 0.0
+            elif atoms[end - 1].endswith(" "):
+                # Prefer punctuation breaks over mid-clause word breaks in English, while still allowing clean wraps.
+                break_penalty = (0.3 * width) ** 2
+            else:
+                break_penalty = (0.4 * width) ** 2
+            cost = best[start][1] + (width - used) ** 2 + break_penalty
             if best[end] is None or (best[start][0] + 1, cost) < best[end][:2]:
                 best[end] = (best[start][0] + 1, cost, start)
     lines, end = [], len(atoms)

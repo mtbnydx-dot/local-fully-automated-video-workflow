@@ -35,6 +35,8 @@ class FakeComfyHandler(BaseHTTPRequestHandler):
             stage = "upscale" if any(node["class_type"] == "UpscaleModelLoader" for node in graph.values()) else "generate"
             with self.server.lock:
                 self.server.counter += 1
+                self.server.in_flight += 1
+                self.server.max_concurrent = max(self.server.max_concurrent, self.server.in_flight)
                 prompt_id = f"job-{self.server.counter}"
                 self.server.stages.append(stage)
                 gate = self.server.generate_gate if stage == "generate" and self.server.counter == 2 else None
@@ -48,6 +50,13 @@ class FakeComfyHandler(BaseHTTPRequestHandler):
         route = urlsplit(self.path)
         if route.path.startswith("/history/"):
             prompt_id = route.path.rsplit("/", 1)[-1]
+            gate = self.server.history_gate
+            if gate is not None:
+                gate.wait(timeout=5)
+            with self.server.lock:
+                if prompt_id not in self.server.completed_ids:
+                    self.server.completed_ids.add(prompt_id)
+                    self.server.in_flight = max(0, self.server.in_flight - 1)
             self.reply({prompt_id: {
                 "status": {"status_str": "success", "completed": True},
                 "outputs": {"save": {"images": [{"filename": f"{prompt_id}.mp4", "subfolder": "", "type": "output"}]}},
@@ -130,13 +139,18 @@ class PipelineTests(unittest.TestCase):
         self.assertGreater(len(cues), 1)
         self.assertTrue(all(len(cue.split(r"\N")) <= 3 and cue.endswith(("，", "？", "。")) for cue in cues))
 
-    def _start_fake_comfy(self, video_bytes: bytes, *, generate_gate: threading.Event | None = None):
+    def _start_fake_comfy(self, video_bytes: bytes, *, generate_gate: threading.Event | None = None,
+                          history_gate: threading.Event | None = None):
         server = ThreadingHTTPServer(("127.0.0.1", 0), FakeComfyHandler)
         server.lock = threading.Lock()
         server.counter = 0
+        server.in_flight = 0
+        server.max_concurrent = 0
+        server.completed_ids = set()
         server.stages = []
         server.video = video_bytes
         server.generate_gate = generate_gate
+        server.history_gate = history_gate
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -215,6 +229,79 @@ class PipelineTests(unittest.TestCase):
         busy.clear()
         self.assertEqual(production._acquire_generator(busy, "upscale"), 0)
         self.assertEqual(production._acquire_generator(busy, "generate"), 1)
+
+    def test_tail_review_rejection_does_not_evict_warm_generate_gpu(self):
+        sample = self.root / "tail-sample.mp4"
+        run_ffmpeg([
+            "-loglevel", "error", "-f", "lavfi", "-i", "color=c=teal:s=96x64:r=24",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.25",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(sample),
+        ])
+        servers, urls = zip(*(self._start_fake_comfy(sample.read_bytes()) for _ in range(2)))
+        manifest = self.root / "tail-shots.json"
+        manifest.write_text(json.dumps({"title": "Tail review", "script": "script.md", "shots": [
+            {"id": f"s{i}", "prompt": f"A blue cup, shot {i}", "reference_images": ["reference.png"],
+             "width": 96, "height": 64, "duration": 0.25, "fps": 24}
+            for i in range(1, 5)
+        ]}))
+        config = PipelineConfig.model_validate({
+            "generator": "comfyui", "workers": 2, "human_approval": False,
+            "comfyui": {"urls": list(urls), "poll_interval": 0.01, "timeout": 10},
+            "review": {"backend": "cpu", "sample_frames": 2, "reject_once": ["s3", "s4"]},
+            "asr": {"enabled": False},
+            "media": {"width": 96, "height": 64, "upscale": "comfyui", "upscale_factor": 2},
+        })
+        production = Production.create(load_package(manifest), config, self.root / "tail-run")
+        state = production.run()
+        self.assertEqual(state["status"], "complete")
+        for server in servers:
+            switches_back = sum(1 for a, b in zip(server.stages, server.stages[1:])
+                                if a == "upscale" and b == "generate")
+            self.assertEqual(switches_back, 0, server.stages)
+
+    def test_resumed_comfy_job_pins_its_recorded_gpu_slot(self):
+        sample = self.root / "resume-sample.mp4"
+        run_ffmpeg([
+            "-loglevel", "error", "-f", "lavfi", "-i", "color=c=teal:s=96x64:r=24",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.25",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(sample),
+        ])
+        resume_gate = threading.Event()
+        server0, url0 = self._start_fake_comfy(sample.read_bytes())
+        server1, url1 = self._start_fake_comfy(sample.read_bytes(), history_gate=resume_gate)
+        config = PipelineConfig.model_validate({
+            "generator": "comfyui", "workers": 2, "human_approval": False,
+            "comfyui": {"urls": [url0, url1], "poll_interval": 0.01, "timeout": 10},
+            "review": {"backend": "cpu", "sample_frames": 2},
+            "asr": {"enabled": False},
+            "media": {"width": 96, "height": 64, "upscale": "comfyui", "upscale_factor": 2},
+        })
+        for shot in self.package.shots:
+            shot.width, shot.height = 96, 64
+        run_dir = self.root / "resume-pin-run"
+        production = Production.create(self.package, config, run_dir)
+        # Simulate shot "wide" mid-generation on slot 1 (url1) before process restart.
+        take = production._new_take(self.package.shots[0])
+        prompt_dir = production._take_folder(self.package.shots[0], take)
+        prompt_dir.mkdir(parents=True, exist_ok=True)
+        (prompt_dir / "prompt.json").write_text(json.dumps({"prompt_id": "resumed-1", "url": url1}), encoding="utf-8")
+        server1.in_flight = 1
+        production.events.close()
+
+        resumed = Production(run_dir)
+        # Release server1 only after slot 0 has already received "close" (proving server1 wasn't double-booked).
+        orig_save = resumed._save
+
+        def check_and_release():
+            orig_save()
+            if server0.counter >= 1:
+                resume_gate.set()
+
+        resumed._save = check_and_release
+        state = resumed.run()
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual(server1.max_concurrent, 1)
+        self.assertGreaterEqual(server0.counter, 1)
 
 
 if __name__ == "__main__":

@@ -110,7 +110,10 @@ def finalize(source: Path, target: Path, config: MediaConfig, *, subtitles: Path
     if config.upscale == "lanczos":
         filters.append(f"scale=iw*{config.upscale_factor}:ih*{config.upscale_factor}:flags=lanczos")
     if subtitles is not None:
-        filters.append(f"ass={_filter_path(subtitles)}:fontsdir={_filter_path(fonts)}")
+        option = f"ass={_filter_path(subtitles)}"
+        if fonts is not None:
+            option += f":fontsdir={_filter_path(fonts)}"
+        filters.append(option)
     # A ComfyUI upscale is performed before this encoding step by production control.
     run_ffmpeg([
         "-loglevel", "error", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
@@ -123,5 +126,6 @@ def finalize(source: Path, target: Path, config: MediaConfig, *, subtitles: Path
 
 
 def _filter_path(path: Path) -> str:
-    # Filter arguments are unescaped twice: the quotes keep spaces and the escaped colon keeps a drive letter.
-    return "'" + path.resolve().as_posix().replace(":", "\\:") + "'"
+    # Escape for FFmpeg filter option parsing (\, :, '), then wrap in filtergraph single quotes.
+    escaped = path.resolve().as_posix().replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+    return "'" + escaped.replace("'", "'\\''") + "'"
